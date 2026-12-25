@@ -1,0 +1,13 @@
+# build outputs
+ZzuliAutoLogin.exe
+assets/app.ico
+dist/
+bin/
+obj/
+
+# local / IDE
+.vs/
+*.user
+*.suo
+Thumbs.db
+desktop.ini
