@@ -1,0 +1,120 @@
+name: Archive Rust v3
+
+on:
+  push:
+    branches: [rust-v3]
+    paths:
+      - '.github/workflows/archive-rust.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  archive-and-release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: rust-v3
+
+      - name: Fetch and extract Rust source
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'rust-src.zip'
+          Invoke-WebRequest -Uri 'https://aka.doubaocdn.com/s/X5gtcd6V3X' -OutFile $zip
+          if (Test-Path 'rust') { Remove-Item 'rust' -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path 'rust' | Out-Null
+          Expand-Archive -Path $zip -DestinationPath 'rust' -Force
+          Get-ChildItem 'rust' | Select-Object Name
+
+      - name: Write README-RUST.md
+        shell: pwsh
+        run: |
+          $lines = @(
+            '# 豫见校园网 · Rust 实验版（v3.0.0，已归档）',
+            '',
+            '这是 ZzuliAutoLogin 的 Rust 重写实验版本，代码保留在 `rust-v3` 分支的 `rust/` 目录，供参考与存档。',
+            '',
+            '> 结论：Rust 版功能与 C# 版对齐，但内存占用明显更高（实测工作集约 170 MB、私有内存约 90 MB；C# 版约 30–55 MB），目前没有体现出足够优势，因此官方继续使用 C# 版（v2.1.0）。',
+            '',
+            '## 已实现',
+            '- 登录向导、概览、账号与网络、通知、网络诊断、高级设置',
+            '- 有线 / WiFi / 自动（优先有线）认证，夜间禁网 15 分钟重试，时段恢复自动重连',
+            '- 托盘图标与状态通知、状态变化才提醒、通知冷却',
+            '- 开机自启 + 计划任务看门狗、单实例、关闭到托盘、退出并停止所有服务',
+            '- 明暗 / 跟随系统主题，配置热加载',
+            '',
+            '## 构建',
+            '',
+            'Windows 上安装 Rust stable 后：',
+            '',
+            '```powershell',
+            'cd rust',
+            'cargo build --release',
+            '```',
+            '',
+            '产物：`rust/target/release/ZzuliAutoLogin.exe`。',
+            '',
+            '## 运行数据',
+            '- 配置、日志、状态文件位于 `%APPDATA%\ZzuliAutoLogin`，与 C# 版配置兼容。',
+            '- 本版仅作归档，不建议日常使用；请使用 C# v2.1.0 正式版。'
+          )
+          [IO.File]::WriteAllText((Join-Path $PWD 'README-RUST.md'), ($lines -join "`n"), [Text.UTF8Encoding]::new($false))
+
+      - name: Commit Rust source to branch
+        shell: pwsh
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add rust README-RUST.md
+          git commit -m "chore: archive Rust v3.0.0 experimental rewrite"
+          git push origin HEAD:rust-v3
+
+      - name: Build Rust release
+        shell: pwsh
+        run: |
+          cargo --version
+          cargo build --release --manifest-path rust/Cargo.toml
+
+      - name: Package and publish prerelease
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $dist = Join-Path $env:RUNNER_TEMP 'dist'
+          if (Test-Path $dist) { Remove-Item $dist -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $dist | Out-Null
+          Copy-Item -LiteralPath 'rust\target\release\ZzuliAutoLogin.exe' -Destination $dist
+          Copy-Item -LiteralPath 'README-RUST.md' -Destination $dist
+          $zip = Join-Path $env:RUNNER_TEMP 'zzuli-autologin-rust-v3.0.0.zip'
+          if (Test-Path $zip) { Remove-Item $zip -Force }
+          Compress-Archive -Path (Join-Path $dist '*') -DestinationPath $zip
+          "ZIP_PATH=$zip" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Get-Item $zip | Format-List Name,Length
+
+          $notes = @(
+            '## Rust 实验版 v3.0.0（归档，不推荐日常使用）',
+            '',
+            '这是用 Rust（egui/eframe）重写的实验版本，功能与 C# 版对齐，代码存档在 `rust-v3` 分支的 `rust/` 目录。',
+            '',
+            '### 为什么不作为默认版本',
+            '- 实测内存明显偏高：工作集约 170 MB、私有内存约 90 MB（C# 版约 30–55 MB）',
+            '- 目前未体现出相对 C# 版的明显优势',
+            '',
+            '### 包含内容',
+            '- `ZzuliAutoLogin.exe`：Rust 版单文件程序（约 4 MB）',
+            '- `README-RUST.md`：说明与构建方式',
+            '',
+            '正式使用请下载 C# v2.1.0 版本。'
+          )
+          $notesFile = Join-Path $env:RUNNER_TEMP 'rust-notes.md'
+          [IO.File]::WriteAllText($notesFile, ($notes -join "`n"), [Text.UTF8Encoding]::new($false))
+
+          gh release view v3.0.0 --repo $env:GITHUB_REPOSITORY *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload v3.0.0 $zip --repo $env:GITHUB_REPOSITORY --clobber
+          } else {
+            gh release create v3.0.0 $zip --repo $env:GITHUB_REPOSITORY --target rust-v3 --prerelease --title "v3.0.0 · Rust 实验版（已归档）" --notes-file $notesFile
+          }
