@@ -7,7 +7,7 @@ using System.Web;
 
 namespace ZzuliApp
 {
-    public class ProbeResult { public bool Ok; public int Code; public string FinalHost; public bool PortalHijack; }
+    public class ProbeResult { public bool Ok; public int Code; public string FinalHost; public bool PortalHijack; public string Body; }
 
     public class PortalContext
     {
@@ -84,7 +84,8 @@ namespace ZzuliApp
                     Ok = code == 200 && !hijack,
                     Code = code,
                     FinalHost = host,
-                    PortalHijack = hijack
+                    PortalHijack = hijack,
+                    Body = body
                 };
             }
             catch
@@ -110,6 +111,13 @@ namespace ZzuliApp
 
         public static bool HasInternet(AppConfig cfg)
         {
+            // 任何一端出现门户劫持（302 到 10.30.1.19 / 10.168.6.10 或返回门户页）都说明
+            // 当前未认证，此时必须判为离线并触发登录。
+            // 注意：校园网未认证时会对部分白名单站点（如 baidu.com）放行真实 HTTP 200，
+            // 所以不能再用「任意一个探针 200 即在线」的旧逻辑，必须用带内容校验的
+            // 探针（connecttest.txt / captive.apple.com / generate_204）作为依据。
+            bool anyHijack = false;
+            bool anyStrictOk = false;
             foreach (string url in cfg.probeUrls)
             {
                 ProbeResult r = Probe(url, cfg.probeTimeoutMs);
@@ -117,9 +125,27 @@ namespace ZzuliApp
                     Logger.Log("probe " + url + " -> HTTP " + r.Code + " (portal hijack)");
                 else
                     Logger.Log("probe " + url + " -> HTTP " + r.Code);
-                if (r.Ok) return true;
+                if (r.PortalHijack) anyHijack = true;
+                if (r.Ok && IsStrictInternetEvidence(url, r)) anyStrictOk = true;
             }
-            return false;
+            if (anyHijack) return false;
+            return anyStrictOk;
+        }
+
+        // 只有能验证「确实连到了目标站点自身内容」的探针才算数。
+        private static bool IsStrictInternetEvidence(string url, ProbeResult r)
+        {
+            string u = (url ?? "").ToLowerInvariant();
+            string body = r.Body ?? "";
+            if (u.IndexOf("msftconnecttest.com") >= 0)
+                return body.IndexOf("Microsoft Connect Test", StringComparison.OrdinalIgnoreCase) >= 0;
+            if (u.IndexOf("captive.apple.com") >= 0)
+                return body.IndexOf("Success", StringComparison.OrdinalIgnoreCase) >= 0;
+            if (u.IndexOf("generate_204") >= 0 || u.IndexOf("gstatic.com") >= 0)
+                return r.Code == 204 || body.Trim().Length == 0;
+            // 百度等国内大站常被校园网白名单放行，未认证也能返回真实 200，不能单独作为在线依据。
+            if (u.IndexOf("baidu.com") >= 0) return false;
+            return true;
         }
 
         private static Dictionary<string, object> ParseJson(string body)
