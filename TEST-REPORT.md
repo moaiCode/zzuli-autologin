@@ -39,6 +39,7 @@
 | 手动重连逻辑 | 复核 `DaemonEngine.Cycle`：`forcedLogin` 跳过“会话在线但外网未验证”的提前返回，继续登录流程；消费后不残留 |
 | 分段选择控件 | 复核 `SegControl`：按下与释放同一分段才切换，拖出/无效点击不切换，键盘左右/Home/End 保持 |
 | 本机运行 | 已部署 v2.3.3 并启动，日志记录 `version=2.3.3`，守护状态在线 |
+| v2.3.3 tag 发布与附件校验 | 通过：workflow run `52457982141` 成功（https://github.com/moaiCode/zzuli-autologin/actions/runs/52457982141），发布 https://github.com/moaiCode/zzuli-autologin/releases/tag/v2.3.3 ；附件 `zzuli-autologin-v2.3.3.zip`（107454 bytes），解压后 exe 文件版本 `2.3.3.0`、产品版本 `2.3.3`，SHA256 `58DC0395…6886BF5`；v2.3.2 附件保持原样未覆盖 |
 
 ## 2026-12-29 v2.3.2 发布流程与配置保护验证
 
