@@ -41,18 +41,23 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = "v2.3.0"
+          $tag = "v2.3.1"
           $notes = @"
-          ## 郑州轻工业大学校园网自动登录 v2.3.0
+          ## 郑州轻工业大学校园网自动登录 v2.3.1
 
           单文件免安装 Windows 程序（`ZzuliAutoLogin.exe`），下载 zip 解压后运行，按引导填写学号与密码即可。
+
+          ### v2.3.1 修复
+          - 修复分段选择控件 `SegControl`：不再依赖鼠标悬停位置，键盘与辅助技术触发也能正确选中
+          - 清理编译告警：移除未使用变量、补齐自绘控件成员修饰，编译 0 警告
+          - 修复 `build.ps1` 覆盖已有旧 exe 时失败的问题（Windows 实机验收发现）
 
           ### v2.3 主要改动
           - **界面精简**：概览移除重复状态徽章，诊断八项集中展示并折叠网络详情，高级设置底部操作区固定，深色主题对比度优化
           - **密码保护**：配置密码迁移为 Windows DPAPI（CurrentUser）密文，不再写出明文密码字段
           - **连接更稳**：守护循环与手动操作串行化，配置快照校验与原子写入，门户会话在线但外网未验证时显示“待验证”
           - **诊断与自启**：诊断结果快照与历史标记，读取实际关联 SSID，计划任务注册失败明确回报
-          - **修复**：分段选择控件不再依赖鼠标悬停位置；构建脚本支持覆盖旧 exe 并从仓库 base64 还原校徽图标
+          - **构建**：支持从仓库 base64 还原校徽图标，并可覆盖已有旧 exe 重新构建
 
           ### 验证
           - Windows 下 `test.ps1` 离线自测 8 项通过，`build.ps1` 单文件编译通过
@@ -69,7 +74,7 @@ jobs:
             gh release upload $tag $env:ZIP_PATH --repo $env:GITHUB_REPOSITORY --clobber
           } else {
             gh release create $tag $env:ZIP_PATH --repo $env:GITHUB_REPOSITORY `
-              --title "v2.3.0 · 郑州轻工业大学校园网自动登录" `
+              --title "v2.3.1 · 郑州轻工业大学校园网自动登录" `
               --notes-file (Join-Path $env:RUNNER_TEMP "notes.md") `
               --latest
           }
