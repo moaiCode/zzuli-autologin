@@ -6,6 +6,7 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Web.Script.Serialization;
 
 namespace ZzuliApp
@@ -18,21 +19,32 @@ namespace ZzuliApp
         private static readonly string[] ReleaseFeedCandidates = new string[]
         {
             ReleasesAtom,
-            "https://gh-proxy.com/" + ReleasesAtom,
-            "https://gh-proxy.org/" + ReleasesAtom
+            "https://gh-proxy.org/" + ReleasesAtom,
+            "https://ghfile.geekertao.top/" + ReleasesAtom,
+            "https://tvv.tw/" + ReleasesAtom,
+            "https://gh-proxy.com/" + ReleasesAtom
         };
-        // Domestic GitHub release proxies. Used as fallback transports; SHA256SUMS is
-        // fetched from GitHub directly first so downloads via mirrors are still checked
-        // against the official checksum whenever github.com is reachable.
+        // Domestic GitHub release proxies. Production downloads probe these plus the
+        // direct GitHub root in parallel and try the fastest reachable source first.
+        // SHA256SUMS is fetched from GitHub directly first so downloads via mirrors are
+        // still checked against the official checksum whenever github.com is reachable.
         private static readonly string[] AssetDownloadMirrors = new string[]
         {
-            "https://gh-proxy.com/",
             "https://gh-proxy.org/",
-            "https://ghproxy.net/"
+            "https://ghfile.geekertao.top/",
+            "https://github-proxy.lixxing.top/",
+            "https://ghm.078465.xyz/",
+            "https://tvv.tw/",
+            "https://gh-proxy.com/"
         };
         private const int NetworkTimeoutMs = 20000;
         private const int FeedTimeoutMs = 8000;
         private const int DownloadTimeoutMs = 30000;
+        private const int ProbeTimeoutMs = 6000;
+        private const int ProbeBytes = 256 * 1024;
+        private const int SlowAbortWarmupMs = 6000;
+        private const long SlowAbortMinBytes = 8L * 1024;
+        private const long MinAbortBytesPerSec = 24L * 1024;
         private const long MinFreeSpaceBytes = 100L * 1024 * 1024;
 
         private static string EffectiveUserAgent()
@@ -222,7 +234,7 @@ namespace ZzuliApp
                 sumRoots.Add(root);
             }
             downloadRoots.Add(DownloadBase);
-            return DownloadFromRoots(version, sumRoots.ToArray(), downloadRoots.ToArray(), progress);
+            return DownloadFromRoots(version, sumRoots.ToArray(), downloadRoots.ToArray(), progress, true);
         }
 
         internal static string JoinRoot(string prefix, string downloadBase)
@@ -239,7 +251,123 @@ namespace ZzuliApp
             return DownloadFromRoots(version, roots, roots, progress);
         }
 
-        internal static string DownloadFromRoots(string version, string[] checksumRoots, string[] downloadRoots, Action<int> progress)
+        private sealed class SpeedProbe
+        {
+            public string Url;
+            public long Score = -1;
+        }
+
+        // Measures each candidate with a short ranged request and returns reachable roots
+        // ordered from fastest to slowest. Unreachable/timed-out roots stay at the tail as
+        // fallbacks so a transient probe failure does not permanently remove a source.
+        internal static string[] RankDownloadRoots(string version, string[] downloadRoots)
+        {
+            List<string> roots = new List<string>();
+            if (downloadRoots != null)
+            {
+                foreach (string root in downloadRoots)
+                {
+                    if (string.IsNullOrEmpty(root)) continue;
+                    roots.Add(root.EndsWith("/", StringComparison.Ordinal) ? root : root + "/");
+                }
+            }
+            if (roots.Count <= 1) return roots.ToArray();
+
+            string installerName = "ZzuliAutoLogin-v" + version + "-Setup-x64.exe";
+            SpeedProbe[] jobs = new SpeedProbe[roots.Count];
+            Thread[] threads = new Thread[roots.Count];
+            for (int i = 0; i < roots.Count; i++)
+            {
+                SpeedProbe job = new SpeedProbe();
+                job.Url = roots[i] + "v" + version + "/" + installerName;
+                jobs[i] = job;
+                Thread thread = new Thread(delegate(object state)
+                {
+                    SpeedProbe current = (SpeedProbe)state;
+                    try { current.Score = ProbeSpeed(current.Url); }
+                    catch { current.Score = -1; }
+                });
+                thread.IsBackground = true;
+                threads[i] = thread;
+                thread.Start(job);
+            }
+
+            Stopwatch overall = Stopwatch.StartNew();
+            int deadlineMs = ProbeTimeoutMs + 1500;
+            for (int i = 0; i < threads.Length; i++)
+            {
+                int remaining = deadlineMs - (int)overall.ElapsedMilliseconds;
+                if (remaining <= 0) break;
+                try { threads[i].Join(remaining); } catch { }
+            }
+
+            List<int> ranked = new List<int>();
+            List<int> fallback = new List<int>();
+            for (int i = 0; i < threads.Length; i++)
+            {
+                if (threads[i].IsAlive)
+                {
+                    fallback.Add(i);
+                }
+                else
+                {
+                    try { threads[i].Join(0); } catch { }
+                    if (jobs[i].Score > 0) ranked.Add(i);
+                    else fallback.Add(i);
+                }
+            }
+            ranked.Sort(delegate(int a, int b)
+            {
+                int cmp = jobs[b].Score.CompareTo(jobs[a].Score);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            });
+
+            List<string> ordered = new List<string>();
+            foreach (int i in ranked) ordered.Add(roots[i]);
+            foreach (int i in fallback) ordered.Add(roots[i]);
+            return ordered.ToArray();
+        }
+
+        private static long ProbeSpeed(string url)
+        {
+            try
+            {
+                HttpWebRequest req = CreateRequest(url, ProbeTimeoutMs);
+                req.ReadWriteTimeout = ProbeTimeoutMs;
+                req.AddRange(0, ProbeBytes - 1);
+                Stopwatch sw = Stopwatch.StartNew();
+                using (WebResponse resp = req.GetResponse())
+                {
+                    HttpWebResponse httpResp = resp as HttpWebResponse;
+                    if (httpResp != null &&
+                        httpResp.StatusCode != HttpStatusCode.OK &&
+                        httpResp.StatusCode != HttpStatusCode.PartialContent)
+                        return -1;
+                    using (Stream input = resp.GetResponseStream())
+                    {
+                        byte[] buffer = new byte[16384];
+                        int total = 0;
+                        int read;
+                        while (total < ProbeBytes)
+                        {
+                            int want = Math.Min(buffer.Length, ProbeBytes - total);
+                            read = input.Read(buffer, 0, want);
+                            if (read <= 0) break;
+                            total += read;
+                        }
+                        sw.Stop();
+                        if (total < 16 * 1024) return -1;
+                        return (long)(total * 1000.0 / Math.Max(1, sw.ElapsedMilliseconds));
+                    }
+                }
+            }
+            catch
+            {
+                return -1;
+            }
+        }
+
+        internal static string DownloadFromRoots(string version, string[] checksumRoots, string[] downloadRoots, Action<int> progress, bool probeDownloadRoots = false)
         {
             string normalized;
             if (!VersionUtil.TryNormalizeStable(version, out normalized) || !string.Equals(normalized, version, StringComparison.Ordinal))
@@ -258,7 +386,7 @@ namespace ZzuliApp
                     try
                     {
                         string r = root.EndsWith("/", StringComparison.Ordinal) ? root : root + "/";
-                        string sumText = ReadAllText(CreateRequest(r + "v" + version + "/SHA256SUMS.txt", NetworkTimeoutMs), "读取 SHA256 校验文件", 64 * 1024);
+                        string sumText = ReadAllText(CreateRequest(r + "v" + version + "/SHA256SUMS.txt", FeedTimeoutMs), "读取 SHA256 校验文件", 64 * 1024);
                         string parsed = ParseChecksum(sumText, installerName);
                         if (!string.IsNullOrEmpty(parsed)) { expected = parsed; break; }
                         lastSumError = new UpdateException(UpdateErrorKind.InvalidData, "SHA256SUMS.txt 中没有该版本安装包的校验值。");
@@ -268,16 +396,22 @@ namespace ZzuliApp
                 if (string.IsNullOrEmpty(expected))
                     throw lastSumError ?? new UpdateException(UpdateErrorKind.InvalidData, "SHA256SUMS.txt 中没有该版本安装包的校验值。");
 
+                string[] rootsToTry = downloadRoots ?? new string[0];
+                if (probeDownloadRoots && rootsToTry.Length > 1)
+                    rootsToTry = RankDownloadRoots(version, rootsToTry);
+
                 string file = Path.Combine(dir, installerName);
                 UpdateException lastDownloadError = null;
                 bool downloaded = false;
-                foreach (string root in (downloadRoots ?? new string[0]))
+                for (int rootIndex = 0; rootIndex < rootsToTry.Length; rootIndex++)
                 {
+                    string root = rootsToTry[rootIndex];
+                    if (string.IsNullOrEmpty(root)) continue;
                     try
                     {
                         string r = root.EndsWith("/", StringComparison.Ordinal) ? root : root + "/";
                         try { if (File.Exists(file)) File.Delete(file); } catch { }
-                        DownloadFile(r + "v" + version + "/" + installerName, file, progress);
+                        DownloadFile(r + "v" + version + "/" + installerName, file, progress, rootIndex < rootsToTry.Length - 1);
                         downloaded = true;
                         break;
                     }
@@ -338,7 +472,7 @@ namespace ZzuliApp
             catch { }
         }
 
-        private static void DownloadFile(string url, string file, Action<int> progress)
+        private static void DownloadFile(string url, string file, Action<int> progress, bool allowSlowAbort)
         {
             try
             {
@@ -354,10 +488,17 @@ namespace ZzuliApp
                     long received = 0;
                     int lastPct = -1;
                     int read;
+                    Stopwatch elapsed = Stopwatch.StartNew();
                     while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
                     {
                         output.Write(buffer, 0, read);
                         received += read;
+                        if (allowSlowAbort && received >= SlowAbortMinBytes && elapsed.ElapsedMilliseconds >= SlowAbortWarmupMs)
+                        {
+                            long bytesPerSec = received * 1000L / Math.Max(1, elapsed.ElapsedMilliseconds);
+                            if (bytesPerSec < MinAbortBytesPerSec)
+                                throw new UpdateException(UpdateErrorKind.Timeout, "当前下载源速度过慢，正在尝试其他镜像。");
+                        }
                         if (progress != null && total > 0)
                         {
                             int pct = (int)(received * 100L / total);

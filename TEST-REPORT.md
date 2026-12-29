@@ -1,5 +1,17 @@
 # 检查与验收记录
 
+## 2026-12-29 v2.4.2 更新源测速与桌面快捷方式
+
+- 编译与打包：`build.ps1`（`/warn:4 /warnaserror+`）通过，主程序与更新器版本均为 `2.4.2.0` / `2.4.2` 零警告；`build-installer.ps1` 通过，生成 `dist/ZzuliAutoLogin-v2.4.2-Setup-x64.exe`（FileVersion/ProductVersion `2.4.2`），本地 SHA256 `41BE5F9553E4B0EB5A66709A5D5567FCB6DC0D54E56A0BD1E0C084EB72B2806D`。
+- 自测：`test.ps1` 离线 72 项全部通过（新增“测速优先选择可访问源”“测速优先选择更快的源”“测速后下载选择可用源”），更新器集成测试 29 项全部通过。
+- 真实更新源实测：以 v2.4.1 官方 Release 安装包为对象调用 v2.4.2 的 `RankDownloadRoots` 与 `Download`。并行测速约 6.1 秒，5 个可用源按测速排序，`gh-proxy.com` 与 GitHub 直连测速失败后保留为后备；随后通过最快源下载 `ZzuliAutoLogin-v2.4.1-Setup-x64.exe` 完成，含校验文件读取共 7.7 秒，文件 2,154,343 字节，SHA256 `F02C601D92851441C61F5863A2BB4678BA1D6336DE32D02D4FF372B14AEDF52F` 与官方 `SHA256SUMS.txt` 一致。
+- 镜像实测（2026-12-29 本机，256 KB Range 分段）：`gh-proxy.org` 1.6–112 秒/2.3–156.8 KB/s（波动较大），`gh-proxy.com` 2.2–8 KB/s，`ghfile.geekertao.top` 81 KB/s，`github-proxy.lixxing.top` 177.9 KB/s，`ghm.078465.xyz` 225.6 KB/s，`tvv.tw` 96.2 KB/s；`ghproxy.net`、`gh.llkk.cc` 超时，`ghfast.top` 等候选域名解析失败。镜像稳定性会随网络与时间变化，程序每次下载前自动测速并保留后备。
+- 安装器实测：`tests/InstallerTests.ps1 -SetupPath dist/ZzuliAutoLogin-v2.4.2-Setup-x64.exe -ExpectedVersion 2.4.2` 共 105 项通过：首次静默安装、运行中覆盖安装、运行中卸载、旧版 2.3.4 升级、卸载后重装、真实更新器 + 安装包端到端自动更新、最终卸载。
+- 桌面快捷方式：首次安装与升级/重装均创建 `桌面\校园网自动登录.lnk`，目标指向安装目录 `ZzuliAutoLogin.exe`；卸载后桌面快捷方式与开始菜单快捷方式均被删除。
+- 配置与凭据：安装、覆盖安装、升级、自动更新、卸载前后 `config.json` 字节不变，DPAPI 解密结果一致；用户数据保留。
+- 便携版迁移：当前机器未找到旧便携版可执行文件，脚本中该场景输出 `SKIP`（本次未验证）；原 v2.4.0 实测记录见下。
+- 未验证：交互式安装向导逐页点击与桌面快捷方式任务取消勾选、真实校园网认证及有线无线切换、无代码签名证书下的 Windows 发布者提示；SHA256 校验不能替代可信数字签名。
+
 ## 2026-12-29 v2.4.1 密码显示交互与本地更新验证
 
 - 编译与打包：`build.ps1`、`build-installer.ps1` 通过；主程序、更新器、安装包版本均为 `2.4.1`（FileVersion `2.4.1.0`）。

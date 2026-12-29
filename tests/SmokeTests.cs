@@ -26,6 +26,7 @@ namespace ZzuliApp
             public int Status = 200;
             public string RateRemaining = null;
             public bool Truncate = false;
+            public int DelayMs = 0;
         }
 
         private sealed class MiniHttp : IDisposable
@@ -74,6 +75,7 @@ namespace ZzuliApp
                                 string path = parts.Length >= 2 ? parts[1] : "/";
                                 Reply reply;
                                 if (!routes.TryGetValue(path, out reply)) reply = new Reply { Status = 404, Body = Encoding.UTF8.GetBytes("not found") };
+                                if (reply.DelayMs > 0) Thread.Sleep(reply.DelayMs);
                                 string reason = reply.Status == 200 ? "OK" : (reply.Status == 404 ? "Not Found" : (reply.Status == 403 ? "Forbidden" : (reply.Status == 429 ? "Too Many Requests" : "Error")));
                                 int declared = reply.Truncate ? reply.Body.Length * 2 : reply.Body.Length;
                                 StringBuilder head = new StringBuilder();
@@ -279,6 +281,22 @@ namespace ZzuliApp
                     string fallbackFile = UpdateClient.DownloadFromRoots(currentVersion, new string[] { badBase, goodBase }, new string[] { badBase, goodBase }, null);
                     Require(File.Exists(fallbackFile) && new FileInfo(fallbackFile).Length == selfBytes.Length, "mirror fallback download succeeds");
                     UpdateClient.CleanupDirectory(Path.GetDirectoryName(fallbackFile));
+
+                    string[] ranked = UpdateClient.RankDownloadRoots(currentVersion, new string[] { badBase, goodBase });
+                    Require(ranked.Length == 2 && ranked[0] == goodBase && ranked[1] == badBase, "speed probe ranks reachable mirror first");
+                    string probedFile = UpdateClient.DownloadFromRoots(currentVersion, new string[] { badBase, goodBase }, new string[] { badBase, goodBase }, null, true);
+                    Require(File.Exists(probedFile) && new FileInfo(probedFile).Length == selfBytes.Length, "probed download chooses working mirror");
+                    UpdateClient.CleanupDirectory(Path.GetDirectoryName(probedFile));
+                }
+                Dictionary<string, Reply> slowRoutes = RoutesFor(currentVersion, selfBytes, selfHash + "  " + installerName + "\r\n");
+                slowRoutes["/v" + currentVersion + "/" + installerName].DelayMs = 700;
+                using (MiniHttp fastServer = new MiniHttp(RoutesFor(currentVersion, selfBytes, selfHash + "  " + installerName + "\r\n")))
+                using (MiniHttp slowServer = new MiniHttp(slowRoutes))
+                {
+                    string fastBase = "http://127.0.0.1:" + fastServer.Port + "/";
+                    string slowBase = "http://127.0.0.1:" + slowServer.Port + "/";
+                    string[] speedRanked = UpdateClient.RankDownloadRoots(currentVersion, new string[] { slowBase, fastBase });
+                    Require(speedRanked.Length == 2 && speedRanked[0] == fastBase, "speed probe prefers faster mirror");
                 }
                 Dictionary<string, Reply> badHash = RoutesFor(currentVersion, selfBytes, new string('0', 64) + "  " + installerName + "\r\n");
                 using (MiniHttp server = new MiniHttp(badHash))

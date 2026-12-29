@@ -17,6 +17,7 @@ $runName = "ZzuliAutoLogin"
 $taskName = "ZzuliAutoLoginWatchdog"
 $groupDir = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\校园网自动登录"
 $shortcut = Join-Path $groupDir "校园网自动登录.lnk"
+$desktopShortcut = Join-Path ([Environment]::GetFolderPath("Desktop")) "校园网自动登录.lnk"
 $root = Join-Path ([IO.Path]::GetTempPath()) ("ZzuliInstallerTest-" + [Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $root -Force | Out-Null
 $script:checks = 0
@@ -129,6 +130,11 @@ function Get-MainExeVersion([string]$path) {
   return (Get-VersionInfoText $path).File
 }
 
+function Get-ShortcutTarget([string]$path) {
+  $shell = New-Object -ComObject WScript.Shell
+  return $shell.CreateShortcut($path).TargetPath
+}
+
 function Invoke-Setup([string]$setupFile, [string]$logFile) {
   $args = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /LOG="' + $logFile + '"'
   return Run-Process $setupFile $args 180
@@ -206,6 +212,9 @@ if ($existingKeys.Count -ne 0) {
 $hadAppData = Test-Path -LiteralPath $appData
 $backupAppData = Join-Path $root "appdata-backup"
 if ($hadAppData) { Copy-Item -LiteralPath $appData -Destination $backupAppData -Recurse -Force }
+$hadDesktopShortcut = Test-Path -LiteralPath $desktopShortcut
+$backupDesktopShortcut = Join-Path $root "desktop-shortcut-backup.lnk"
+if ($hadDesktopShortcut) { Copy-Item -LiteralPath $desktopShortcut -Destination $backupDesktopShortcut -Force }
 $hadRunValue = $false
 $runValue = Get-RunValue
 if ($null -ne $runValue) { $hadRunValue = $true }
@@ -226,6 +235,7 @@ try {
   Remove-RunValue
   if (Test-Path -LiteralPath $appData) { Remove-Item -LiteralPath $appData -Recurse -Force }
   if (Test-Path -LiteralPath $groupDir) { Remove-Item -LiteralPath $groupDir -Recurse -Force }
+  if (Test-Path -LiteralPath $desktopShortcut) { Remove-Item -LiteralPath $desktopShortcut -Force }
 
   # ---- Build test helper and old-version fixture ----
   $versionSource = Join-Path $root "VersionInfo.cs"
@@ -301,6 +311,8 @@ Source: "ZzuliAutoLogin.exe"; DestDir: "{app}"; Flags: ignoreversion
   Assert ($null -eq (Get-RunValue)) "fresh install without old Run entry does not create autostart"
   Assert ($null -eq (Get-TaskXml)) "fresh install leaves no stale watchdog task"
   Assert (Test-Path -LiteralPath $shortcut) "start menu shortcut created"
+  Assert (Test-Path -LiteralPath $desktopShortcut) "desktop shortcut created"
+  Assert ((Get-ShortcutTarget $desktopShortcut) -eq (Join-Path $defaultDir "ZzuliAutoLogin.exe")) "desktop shortcut targets installed app"
   $keys = @(Get-UninstallEntries)
   Assert ($keys.Count -eq 1) "Windows uninstall entry created"
 
@@ -346,6 +358,7 @@ Source: "ZzuliAutoLogin.exe"; DestDir: "{app}"; Flags: ignoreversion
   Assert ($null -eq (Get-RunValue)) "uninstall removes Run entry"
   Assert ($null -eq (Get-TaskXml)) "uninstall removes watchdog task"
   Assert (-not (Test-Path -LiteralPath $shortcut)) "uninstall removes start menu shortcut"
+  Assert (-not (Test-Path -LiteralPath $desktopShortcut)) "uninstall removes desktop shortcut"
   Assert (@(Get-UninstallEntries).Count -eq 0) "uninstall removes Windows uninstall entry"
   Assert-ConfigPreserved $cfgHash
   Assert (-not (Test-Path -LiteralPath (Join-Path $appData "update.lock"))) "uninstall removes update lock"
@@ -505,6 +518,13 @@ Source: "ZzuliAutoLogin.exe"; DestDir: "{app}"; Flags: ignoreversion
       } else { Remove-WatchdogTask }
     } catch { }
     # Restore start menu group? Uninstall removes it; original default install didn't exist.
+    try {
+      if ($hadDesktopShortcut -and (Test-Path -LiteralPath $backupDesktopShortcut)) {
+        Copy-Item -LiteralPath $backupDesktopShortcut -Destination $desktopShortcut -Force
+      } elseif (Test-Path -LiteralPath $desktopShortcut) {
+        Remove-Item -LiteralPath $desktopShortcut -Force -ErrorAction SilentlyContinue
+      }
+    } catch { }
     try {
       if ($origRunningPaths.Count -gt 0) {
         foreach ($path in $origRunningPaths) {
