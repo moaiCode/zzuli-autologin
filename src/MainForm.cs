@@ -629,6 +629,7 @@ namespace ZzuliApp
             try { pg.BringToFront(); } catch { }
             content.ResumeLayout(false);
             if (!skipAuto && nav == "overview") AutoRefreshPingIfNeeded();
+            if (!skipAuto && nav == "diag" && !diagRunning && diagState == "idle") RunDiagnostics();
             if ((nav == "diag" && diagRunning) || (nav == "overview" && pingBusy)) EnsureAnimTimer();
         }
 
