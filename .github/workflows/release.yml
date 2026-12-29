@@ -119,6 +119,9 @@ jobs:
             throw "Release $tag already exists; refusing to overwrite an immutable release. Bump VERSION and push a new tag."
           }
           Write-Host "No existing release for $tag (gh exit code $viewExit); proceeding."
+          # gh release view exits 1 when the tag has no release yet; reset the
+          # native exit code so the step itself succeeds instead of failing.
+          exit 0
 
       - name: Publish immutable GitHub Release
         shell: pwsh
