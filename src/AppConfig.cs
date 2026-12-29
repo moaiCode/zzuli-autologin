@@ -119,6 +119,18 @@ namespace ZzuliApp
             }
         }
 
+        internal static string PreserveUnreadable(string path)
+        {
+            try
+            {
+                if (!File.Exists(path)) return "";
+                string dest = path + ".unreadable";
+                if (!File.Exists(dest)) File.Copy(path, dest, false);
+                return dest;
+            }
+            catch { return ""; }
+        }
+
         public static AppConfig Load()
         {
             // A missing main file is first use; never resurrect a deleted account from .bak.
@@ -130,18 +142,25 @@ namespace ZzuliApp
                 catch { }
                 if (c == null)
                 {
-                    try { c = ParseFile(Paths.ConfigPath + ".bak", out migrate); migrate = c != null; }
-                    catch { }
-                }
-                if (c == null)
-                {
-                    Logger.Log("config cannot be read or decrypted by this Windows user");
-                    return new AppConfig();
+                    // Keep the unreadable/undecryptable original before any rewrite, so a fresh
+                    // account entry cannot destroy the only copy of the old ciphertext.
+                    string preserved = PreserveUnreadable(Paths.ConfigPath);
+                    try { c = ParseFile(Paths.ConfigPath + ".bak", out migrate); }
+                    catch { c = null; }
+                    if (c == null)
+                    {
+                        Logger.Log("config cannot be read or decrypted by this Windows user" +
+                            (preserved.Length > 0 ? "; original preserved as " + Path.GetFileName(preserved) : ""));
+                        return new AppConfig();
+                    }
+                    migrate = true;
+                    Logger.Log("config restored from backup after primary file could not be read or decrypted" +
+                        (preserved.Length > 0 ? "; original preserved as " + Path.GetFileName(preserved) : ""));
                 }
                 if (migrate)
                 {
                     string err;
-                    if (!c.TrySave(out err)) Logger.Log("legacy credential migration failed; check configuration permissions");
+                    if (!c.TrySave(out err)) Logger.Log("config rewrite failed; check configuration permissions");
                 }
                 return c;
             }

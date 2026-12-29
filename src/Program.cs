@@ -62,7 +62,7 @@ namespace ZzuliApp
             AutoStart.QueueApply(null);
 
             DaemonEngine daemon = new DaemonEngine(cfg);
-            Logger.Log("app launched; pid=" + Process.GetCurrentProcess().Id + "; autostart=" + cfg.autoStart + " keepAlive=" + cfg.keepAlive + " mode=" + cfg.netMode);
+            Logger.Log("app launched; version=" + AppInfo.Version + "; pid=" + Process.GetCurrentProcess().Id + "; autostart=" + cfg.autoStart + " keepAlive=" + cfg.keepAlive + " mode=" + cfg.netMode);
             StatusStore.Publish(new AppStatus { state = "unknown", detail = "等待检测", pid = Process.GetCurrentProcess().Id,
                 startedAt = DateTime.Now.ToString("yyyy/MM/dd HH:mm:ss"), heartbeat = Heartbeat.NowEpoch(), daemonRunning = false });
             Heartbeat.Beat(true);

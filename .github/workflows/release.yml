@@ -2,8 +2,8 @@ name: Release
 
 on:
   push:
-    branches: [main]
-  workflow_dispatch:
+    tags:
+      - "v*"
 
 permissions:
   contents: write
@@ -15,6 +15,19 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Resolve and validate version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = (Get-Content -Raw -LiteralPath VERSION).Trim()
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid VERSION: '$version'" }
+          $tag = $env:GITHUB_REF_NAME
+          if ($tag -notmatch '^v\d+\.\d+\.\d+$') { throw "Release tag must look like vX.Y.Z, got '$tag'" }
+          if ($tag -cne "v$version") { throw "Tag '$tag' does not match VERSION 'v$version'" }
+          "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Release tag $tag matches VERSION $version"
+
       - name: Offline smoke tests
         shell: pwsh
         run: pwsh -NoProfile -File ./test.ps1
@@ -23,65 +36,81 @@ jobs:
         shell: pwsh
         run: pwsh -NoProfile -File ./build.ps1
 
+      - name: Verify embedded version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $expected = "${env:VERSION}.0"
+          $vi = (Get-Item -LiteralPath "ZzuliAutoLogin.exe").VersionInfo
+          if ($vi.FileVersion -ne $expected) { throw "Embedded file version '$($vi.FileVersion)' does not match '$expected'" }
+          if ($vi.ProductVersion -notlike "$($env:VERSION)*") { throw "Embedded product version '$($vi.ProductVersion)' does not match '$($env:VERSION)'" }
+          Write-Host "Embedded version OK: $($vi.FileVersion) / $($vi.ProductVersion)"
+
       - name: Package zip (exe + README)
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
           $dist = Join-Path $env:RUNNER_TEMP "dist"
           New-Item -ItemType Directory -Force -Path $dist | Out-Null
           Copy-Item -LiteralPath "ZzuliAutoLogin.exe" -Destination $dist
           Copy-Item -LiteralPath "README.md" -Destination $dist
-          $zip = Join-Path $env:RUNNER_TEMP "zzuli-autologin-gui.zip"
+          $zipName = "zzuli-autologin-v$($env:VERSION).zip"
+          $zip = Join-Path $env:RUNNER_TEMP $zipName
           if (Test-Path $zip) { Remove-Item -LiteralPath $zip -Force }
           Compress-Archive -Path (Join-Path $dist "*") -DestinationPath $zip
           "ZIP_PATH=$zip" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           Get-Item $zip | Format-List Name,Length
 
-      - name: Publish GitHub Release
+      - name: Extract release notes from CHANGELOG
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = $env:VERSION
+          $content = Get-Content -Raw -LiteralPath "CHANGELOG.md" -Encoding utf8
+          $pattern = '(?ms)^#\s+v' + [regex]::Escape($version) + '\b.*?(?=^#\s+v|\z)'
+          $match = [regex]::Match($content, $pattern)
+          if (-not $match.Success) { throw "CHANGELOG.md has no entry for v$version" }
+          $lines = @($match.Value -split "`r?`n")
+          if ($lines.Count -gt 0 -and $lines[0] -match '^#\s+v') {
+            if ($lines.Count -gt 1) { $lines = $lines[1..($lines.Count - 1)] } else { $lines = @() }
+          }
+          $notes = ($lines -join "`n").Trim()
+          if (-not $notes) { throw "CHANGELOG.md entry for v$version is empty" }
+          $notesPath = Join-Path $env:RUNNER_TEMP "notes.md"
+          $notes | Out-File -FilePath $notesPath -Encoding utf8
+          "NOTES_PATH=$notesPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host $notes
+
+      - name: Publish immutable GitHub Release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = "v2.3.1"
-          $notes = @'
-          ## 郑州轻工业大学校园网自动登录 v2.3.1
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $false
+          $tag = $env:RELEASE_TAG
+          $zip = $env:ZIP_PATH
+          $notesPath = $env:NOTES_PATH
 
-          单文件免安装 Windows 程序（`ZzuliAutoLogin.exe`），下载 zip 解压后运行，按引导填写学号与密码即可。
-
-          ### v2.3.1 修复
-          - 修复分段选择控件 `SegControl`：不再依赖鼠标悬停位置，键盘与辅助技术触发也能正确选中
-          - 清理编译告警：移除未使用变量、补齐自绘控件成员修饰，编译 0 警告
-          - 修复 `build.ps1` 覆盖已有旧 exe 时失败的问题（Windows 实机验收发现）
-
-          ### v2.3 主要改动
-          - **界面精简**：概览移除重复状态徽章，诊断八项集中展示并折叠网络详情，高级设置底部操作区固定，深色主题对比度优化
-          - **密码保护**：配置密码迁移为 Windows DPAPI（CurrentUser）密文，不再写出明文密码字段
-          - **连接更稳**：守护循环与手动操作串行化，配置快照校验与原子写入，门户会话在线但外网未验证时显示“待验证”
-          - **诊断与自启**：诊断结果快照与历史标记，读取实际关联 SSID，计划任务注册失败明确回报
-          - **构建**：支持从仓库 base64 还原校徽图标，并可覆盖已有旧 exe 重新构建
-
-          ### 验证
-          - Windows 下 `test.ps1` 离线自测 8 项通过，`build.ps1` 单文件编译通过
-          - 已验收浅/深主题、配置迁移、诊断页面与看门狗注册；真实校园网认证、无线切换、高 DPI 等待实际环境测试
-
-          详细说明见仓库 README、CHANGELOG.md 与 TEST-REPORT.md。
-          '@
-          $notes = ($notes -split "`r?`n" | ForEach-Object { $_.Trim() }) -join "`n"
-          $notes | Out-File -FilePath (Join-Path $env:RUNNER_TEMP "notes.md") -Encoding utf8
-
-          $exists = $false
-          try {
-            gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
-            if ($LASTEXITCODE -eq 0) { $exists = $true }
-          } catch { $exists = $false }
-          if ($exists) {
-            gh release upload $tag $env:ZIP_PATH --repo $env:GITHUB_REPOSITORY --clobber
-            if ($LASTEXITCODE -ne 0) { throw "gh release upload failed" }
-            gh release edit $tag --repo $env:GITHUB_REPOSITORY `
-              --title "v2.3.1 · 郑州轻工业大学校园网自动登录" `
-              --notes-file (Join-Path $env:RUNNER_TEMP "notes.md")
-          } else {
-            gh release create $tag $env:ZIP_PATH --repo $env:GITHUB_REPOSITORY `
-              --title "v2.3.1 · 郑州轻工业大学校园网自动登录" `
-              --notes-file (Join-Path $env:RUNNER_TEMP "notes.md") `
-              --latest
+          & gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
+          $viewExit = $LASTEXITCODE
+          if ($viewExit -eq 0) {
+            throw "Release $tag already exists; refusing to overwrite an immutable release. Bump VERSION and push a new tag."
           }
+
+          & gh release create $tag $zip --repo $env:GITHUB_REPOSITORY `
+            --title "$tag · 郑州轻工业大学校园网自动登录" `
+            --notes-file $notesPath `
+            --verify-tag `
+            --latest
+          if ($LASTEXITCODE -ne 0) { throw "gh release create failed (exit code $LASTEXITCODE)" }
+
+          $json = & gh release view $tag --repo $env:GITHUB_REPOSITORY --json tagName,url,isDraft,isPrerelease,assets 2>&1
+          if ($LASTEXITCODE -ne 0) { throw "gh release verification failed (exit code $LASTEXITCODE): $($json -join ' ')" }
+          $release = ($json -join "`n") | ConvertFrom-Json
+          $expectedAsset = Split-Path -Leaf $zip
+          $asset = @($release.assets | Where-Object { $_.name -eq $expectedAsset })
+          if ($asset.Count -ne 1) { throw "Release asset verification failed: $expectedAsset missing" }
+          if ($release.isDraft -or $release.isPrerelease) { throw "Release $tag is unexpectedly draft/prerelease" }
+          Write-Host "Published immutable release: $($release.url)"
+          Write-Host "Asset verified: $expectedAsset ($($asset[0].size) bytes)"

@@ -30,6 +30,28 @@ namespace ZzuliApp
                 fields["password"] = sample;
                 AppConfig old = AppConfig.DeserializeForDisk(new JavaScriptSerializer().Serialize(fields), out legacy);
                 Require(legacy && old.password == sample && !old.SerializeForDisk().Contains(sample), "legacy migration");
+                fields.Remove("passwordProtected");
+                fields["passwordProtected"] = "AAAA";
+                fields["password"] = "legacy-should-not-win";
+                bool rejected = false;
+                try { AppConfig.DeserializeForDisk(new JavaScriptSerializer().Serialize(fields), out legacy); }
+                catch { rejected = true; }
+                Require(rejected, "corrupt DPAPI ciphertext rejected without legacy fallback");
+                string qdir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "ZzuliQuarantine-" + Guid.NewGuid().ToString("N"));
+                System.IO.Directory.CreateDirectory(qdir);
+                string qfile = System.IO.Path.Combine(qdir, "config.json");
+                string qdest = qfile + ".unreadable";
+                try
+                {
+                    System.IO.File.WriteAllText(qfile, "{\"passwordProtected\":\"AAAA\"}");
+                    string saved = AppConfig.PreserveUnreadable(qfile);
+                    Require(saved == qdest && System.IO.File.Exists(qdest) &&
+                        System.IO.File.ReadAllText(qdest) == "{\"passwordProtected\":\"AAAA\"}", "unreadable config preserved");
+                    System.IO.File.WriteAllText(qfile, "changed");
+                    AppConfig.PreserveUnreadable(qfile);
+                    Require(System.IO.File.ReadAllText(qdest) == "{\"passwordProtected\":\"AAAA\"}", "preserved copy not overwritten");
+                }
+                finally { try { System.IO.Directory.Delete(qdir, true); } catch { } }
                 c.reconnectBackoffSec = new int[] { -1 };
                 c.netMode = "invalid";
                 c.theme = "invalid";
