@@ -38,7 +38,7 @@
 | 损坏 DPAPI 处理 | 仅含损坏 `passwordProtected` 与旧 `password` 字段时拒绝解析，不回退明文 |
 | 不可读配置保留 | 原配置复制为 `config.json.unreadable`；再次调用不会覆盖该保留文件 |
 | 发布工作流静态检查 | 仅 tag `v*` 触发；校验 tag == `v$(VERSION)`；无 `--clobber`；`gh release` 均检查退出码；创建后校验附件 |
-| v2.3.2 tag 发布与附件校验 | 通过（workflow run 与 Release 附件在发布后记录） |
+| v2.3.2 tag 发布与附件校验 | 通过：workflow run `52456925431` 成功（https://github.com/moaiCode/zzuli-autologin/actions/runs/52456925431），发布 https://github.com/moaiCode/zzuli-autologin/releases/tag/v2.3.2 ；附件 `zzuli-autologin-v2.3.2.zip`（107264 bytes），解压后 exe 文件版本 `2.3.2.0`、产品版本 `2.3.2`，SHA256 `CC58E589…DC1E4F`；v2.3.1 附件保持原样未覆盖 |
 | 自启并发/看门狗实机压力测试 | 未执行自动化并发测试；实现路径已复核（`AutoStart.QueueApply` 串行 + 锁内重读配置 + 退出标记检查），仍列待测 |
 
 ## Windows 上第一轮验收
