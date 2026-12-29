@@ -1,5 +1,7 @@
 # build outputs
 ZzuliAutoLogin.exe
+ZzuliUpdater.exe
+VersionInfo.g.*.cs
 assets/app.ico
 dist/
 bin/

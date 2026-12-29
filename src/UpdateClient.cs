@@ -1,74 +1,315 @@
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Net;
-using System.Diagnostics;
 using System.Security.Cryptography;
-using System.Collections.Generic;
+using System.Text;
+using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
 
 namespace ZzuliApp
 {
     internal static class UpdateClient
     {
-        private const string Repo = "https://github.com/moaiCode/zzuli-autologin/releases/download/";
-        private sealed class Client : WebClient
+        private const string LatestReleaseApi = "https://api.github.com/repos/moaiCode/zzuli-autologin/releases/latest";
+        private const string DownloadBase = "https://github.com/moaiCode/zzuli-autologin/releases/download/";
+        private const int NetworkTimeoutMs = 20000;
+        private const int DownloadTimeoutMs = 30000;
+        private const long MinFreeSpaceBytes = 100L * 1024 * 1024;
+
+        private static string EffectiveUserAgent()
         {
-            protected override WebRequest GetWebRequest(Uri address)
-            {
-                WebRequest request = base.GetWebRequest(address);
-                request.Timeout = 30000;
-                HttpWebRequest http = request as HttpWebRequest;
-                if (http != null) http.ReadWriteTimeout = 30000;
-                return request;
-            }
+            string v = AppInfo.Version;
+            return string.IsNullOrEmpty(v) || v == "dev" ? "ZzuliAutoLogin" : "ZzuliAutoLogin/" + v;
         }
-        private static Client Open()
+
+        private static HttpWebRequest CreateRequest(string url, int timeoutMs)
         {
-            Client c = new Client();
-            c.Headers[HttpRequestHeader.UserAgent] = "ZzuliAutoLogin/" + AppInfo.Version;
-            return c;
+            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+            req.UserAgent = EffectiveUserAgent();
+            req.Accept = "application/vnd.github+json";
+            req.Timeout = timeoutMs;
+            req.ReadWriteTimeout = timeoutMs;
+            req.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
+            if (req.RequestUri != null && req.RequestUri.IsLoopback) req.Proxy = null;
+            return req;
         }
-        public static string Check()
+
+        internal static UpdateInfo EvaluateLatestRelease(string json, string currentVersion)
         {
-            using (Client c = Open())
-            {
-                var data = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(
-                    c.DownloadString("https://api.github.com/repos/moaiCode/zzuli-autologin/releases/latest"));
-                Version remote, local;
-                string tag = Convert.ToString(data["tag_name"]);
-                if (!Version.TryParse(tag.TrimStart('v'), out remote) || !Version.TryParse(AppInfo.Version, out local))
-                    throw new FormatException("Invalid version");
-                if (remote <= local || remote.Build < 0 || remote.Revision >= 0) return null;
-                return remote.ToString();
-            }
-        }
-        public static string Download(string version)
-        {
-            Version v;
-            if (!Version.TryParse(version, out v) || v.Build < 0 || v.Revision >= 0 || v.ToString() != version)
-                throw new FormatException("Invalid version");
-            string name = "ZzuliAutoLogin-v" + version + "-Setup-x64.exe";
-            string root = Repo + "v" + version + "/";
-            string dir = Path.Combine(Path.GetTempPath(), "ZzuliUpdate-" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(dir);
-            string file = Path.Combine(dir, name);
+            if (string.IsNullOrEmpty(json)) throw new UpdateException(UpdateErrorKind.InvalidData, "更新服务返回了空数据。");
+            Dictionary<string, object> data;
             try
             {
-                using (Client c = Open())
+                data = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(json);
+            }
+            catch (Exception ex)
+            {
+                throw new UpdateException(UpdateErrorKind.InvalidData, "更新服务返回的数据无法解析。", ex);
+            }
+            if (data == null) throw new UpdateException(UpdateErrorKind.InvalidData, "更新服务返回的数据无法解析。");
+
+            object value;
+            if (data.TryGetValue("draft", out value) && value is bool && (bool)value)
+                return null;
+            if (data.TryGetValue("prerelease", out value) && value is bool && (bool)value)
+                return null;
+
+            string tag = data.TryGetValue("tag_name", out value) ? Convert.ToString(value) : "";
+            string remote;
+            if (!VersionUtil.TryParseReleaseTag(tag, out remote))
+                throw new UpdateException(UpdateErrorKind.InvalidData, "最新发布标签不是正式语义化版本。");
+
+            string local;
+            if (!VersionUtil.TryNormalizeStable(currentVersion, out local))
+                throw new UpdateException(UpdateErrorKind.InvalidData, "当前版本号格式无效。");
+
+            if (!VersionUtil.IsNewer(remote, local)) return null;
+            UpdateInfo info = new UpdateInfo();
+            info.Version = remote;
+            info.Tag = tag;
+            return info;
+        }
+
+        internal static UpdateException ErrorForHttpFailure(int statusCode, string rateRemaining, string context)
+        {
+            string prefix = string.IsNullOrEmpty(context) ? "" : context + "：";
+            if ((statusCode == 403 || statusCode == 429) &&
+                (statusCode == 429 || string.Equals(rateRemaining, "0", StringComparison.Ordinal)))
+                return new UpdateException(UpdateErrorKind.RateLimited, prefix + "GitHub API 访问受限（已触发限流），请稍后再试。");
+            if (statusCode == 404) return new UpdateException(UpdateErrorKind.NotFound, prefix + "未找到对应的正式发布版本或安装包。");
+            if (statusCode == 403) return new UpdateException(UpdateErrorKind.Network, prefix + "访问被拒绝，请检查网络或代理设置。");
+            if (statusCode >= 500) return new UpdateException(UpdateErrorKind.Network, prefix + "更新服务器暂时不可用（HTTP " + statusCode + "）。");
+            return new UpdateException(UpdateErrorKind.Network, prefix + "下载失败（HTTP " + statusCode + "）。");
+        }
+
+        private static UpdateException MapWebException(WebException ex, string context)
+        {
+            if (ex == null) return new UpdateException(UpdateErrorKind.Network, context + "：网络请求失败。");
+            HttpWebResponse resp = ex.Response as HttpWebResponse;
+            if (resp != null)
+            {
+                string remaining = "";
+                try { remaining = resp.Headers["X-RateLimit-Remaining"] ?? ""; } catch { }
+                int code = (int)resp.StatusCode;
+                try { resp.Close(); } catch { }
+                return ErrorForHttpFailure(code, remaining, context);
+            }
+            if (ex.Status == WebExceptionStatus.Timeout)
+                return new UpdateException(UpdateErrorKind.Timeout, context + "：连接超时，请检查网络后重试。", ex);
+            if (ex.Status == WebExceptionStatus.RequestCanceled)
+                return new UpdateException(UpdateErrorKind.Timeout, context + "：请求已取消。", ex);
+            return new UpdateException(UpdateErrorKind.Network, context + "：无法访问 GitHub，请检查网络或代理设置。", ex);
+        }
+
+        private static string ReadAllText(HttpWebRequest req, string context, int maxBytes)
+        {
+            try
+            {
+                using (WebResponse resp = req.GetResponse())
+                using (Stream stream = resp.GetResponseStream())
+                using (StreamReader reader = new StreamReader(stream, Encoding.UTF8))
                 {
-                    string expected = c.DownloadString(root + "SHA256SUMS.txt").Trim().Split(new char[] {' ', '\t', '\r', '\n'}, StringSplitOptions.RemoveEmptyEntries)[0];
-                    c.DownloadFile(root + name, file);
-                    using (SHA256 sha = SHA256.Create())
-                    using (FileStream stream = File.OpenRead(file))
+                    char[] buffer = new char[4096];
+                    StringBuilder sb = new StringBuilder();
+                    int read;
+                    while ((read = reader.Read(buffer, 0, buffer.Length)) > 0)
                     {
-                        string actual = BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "");
-                        if (!string.Equals(expected, actual, StringComparison.OrdinalIgnoreCase))
-                            throw new InvalidDataException("Installer hash mismatch");
+                        sb.Append(buffer, 0, read);
+                        if (sb.Length > maxBytes) throw new UpdateException(UpdateErrorKind.InvalidData, context + "：服务器返回内容异常。");
                     }
+                    return sb.ToString();
                 }
+            }
+            catch (UpdateException) { throw; }
+            catch (WebException ex) { throw MapWebException(ex, context); }
+            catch (IOException ex) { throw new UpdateException(UpdateErrorKind.Network, context + "：网络连接中断。", ex); }
+            catch (InvalidOperationException ex) { throw new UpdateException(UpdateErrorKind.Network, context + "：网络请求失败。", ex); }
+        }
+
+        public static UpdateInfo Check()
+        {
+            HttpWebRequest req = CreateRequest(LatestReleaseApi, NetworkTimeoutMs);
+            string json = ReadAllText(req, "检查更新", 256 * 1024);
+            return EvaluateLatestRelease(json, AppInfo.Version);
+        }
+
+        public static string Download(string version, Action<int> progress)
+        {
+            return DownloadWithRoot(version, DownloadBase, progress);
+        }
+
+        // Internal for offline tests with a local HTTP server. Production callers use Download().
+        internal static string DownloadWithRoot(string version, string downloadBase, Action<int> progress)
+        {
+            string normalized;
+            if (!VersionUtil.TryNormalizeStable(version, out normalized) || !string.Equals(normalized, version, StringComparison.Ordinal))
+                throw new UpdateException(UpdateErrorKind.InvalidData, "目标版本号格式无效。");
+
+            string installerName = "ZzuliAutoLogin-v" + version + "-Setup-x64.exe";
+            string root = downloadBase.EndsWith("/", StringComparison.Ordinal) ? downloadBase : downloadBase + "/";
+            string rootVersion = root + "v" + version + "/";
+            string dir = Path.Combine(Path.GetTempPath(), "ZzuliUpdate-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                Directory.CreateDirectory(dir);
+                EnsureFreeSpace(dir);
+                string sumText = ReadAllText(CreateRequest(rootVersion + "SHA256SUMS.txt", NetworkTimeoutMs), "读取 SHA256 校验文件", 64 * 1024);
+                string expected = ParseChecksum(sumText, installerName);
+                if (string.IsNullOrEmpty(expected))
+                    throw new UpdateException(UpdateErrorKind.InvalidData, "SHA256SUMS.txt 中没有该版本安装包的校验值。");
+
+                string file = Path.Combine(dir, installerName);
+                DownloadFile(rootVersion + installerName, file, progress);
+                string actual = ComputeSha256(file);
+                if (!string.Equals(expected, actual, StringComparison.OrdinalIgnoreCase))
+                    throw new UpdateException(UpdateErrorKind.HashMismatch, "安装包 SHA256 校验失败，已拒绝运行。");
+                if (!InstallerMatchesVersion(file, version))
+                    throw new UpdateException(UpdateErrorKind.InstallerInvalid, "安装包版本与目标版本不一致，已拒绝运行。");
                 return file;
             }
-            catch { try { Directory.Delete(dir, true); } catch { } throw; }
+            catch (UpdateException)
+            {
+                CleanupDirectory(dir);
+                throw;
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                CleanupDirectory(dir);
+                throw new UpdateException(UpdateErrorKind.Permission, "无法写入临时更新目录，请检查磁盘权限或杀毒软件拦截。", ex);
+            }
+            catch (IOException ex)
+            {
+                CleanupDirectory(dir);
+                if (IsDiskFull(ex)) throw new UpdateException(UpdateErrorKind.DiskSpace, "磁盘剩余空间不足，无法下载更新。", ex);
+                throw new UpdateException(UpdateErrorKind.Network, "下载中断或文件写入失败，请检查网络后重试。", ex);
+            }
+            catch (Exception ex)
+            {
+                CleanupDirectory(dir);
+                throw new UpdateException(UpdateErrorKind.Unknown, "下载更新失败。", ex);
+            }
+        }
+
+        private static bool IsDiskFull(IOException ex)
+        {
+            int code = ex.HResult & 0xFFFF;
+            return code == 39 || code == 112 || (ex.Message ?? "").IndexOf("disk", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        private static void EnsureFreeSpace(string dir)
+        {
+            try
+            {
+                string root = Path.GetPathRoot(Path.GetFullPath(dir));
+                if (string.IsNullOrEmpty(root)) return;
+                DriveInfo di = new DriveInfo(root);
+                if (di.IsReady && di.AvailableFreeSpace < MinFreeSpaceBytes)
+                    throw new UpdateException(UpdateErrorKind.DiskSpace, "磁盘剩余空间不足（至少需要 100 MB）。");
+            }
+            catch (UpdateException) { throw; }
+            catch { }
+        }
+
+        private static void DownloadFile(string url, string file, Action<int> progress)
+        {
+            try
+            {
+                HttpWebRequest req = CreateRequest(url, DownloadTimeoutMs);
+                using (WebResponse resp = req.GetResponse())
+                using (Stream input = resp.GetResponseStream())
+                using (FileStream output = new FileStream(file, FileMode.Create, FileAccess.Write, FileShare.None))
+                {
+                    long total = resp.ContentLength;
+                    if (total > 200L * 1024 * 1024)
+                        throw new UpdateException(UpdateErrorKind.InvalidData, "安装包体积异常，已拒绝下载。");
+                    byte[] buffer = new byte[81920];
+                    long received = 0;
+                    int lastPct = -1;
+                    int read;
+                    while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
+                    {
+                        output.Write(buffer, 0, read);
+                        received += read;
+                        if (progress != null && total > 0)
+                        {
+                            int pct = (int)(received * 100L / total);
+                            if (pct > 100) pct = 100;
+                            if (pct != lastPct)
+                            {
+                                lastPct = pct;
+                                try { progress(pct); } catch { }
+                            }
+                        }
+                    }
+                    output.Flush();
+                    if (total > 0 && received != total)
+                        throw new UpdateException(UpdateErrorKind.Network, "安装包下载不完整，请重试。");
+                    if (received <= 0)
+                        throw new UpdateException(UpdateErrorKind.InvalidData, "下载到的安装包为空。");
+                    if (progress != null) { try { progress(100); } catch { } }
+                }
+            }
+            catch (UpdateException) { throw; }
+            catch (WebException ex) { throw MapWebException(ex, "下载安装包"); }
+            catch (IOException ex)
+            {
+                if (IsDiskFull(ex)) throw new UpdateException(UpdateErrorKind.DiskSpace, "磁盘剩余空间不足，无法保存安装包。", ex);
+                throw;
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                throw new UpdateException(UpdateErrorKind.Permission, "无法写入临时更新目录，请检查磁盘权限或杀毒软件拦截。", ex);
+            }
+        }
+
+        internal static string ParseChecksum(string text, string fileName)
+        {
+            if (string.IsNullOrEmpty(text) || string.IsNullOrEmpty(fileName)) return null;
+            string[] lines = text.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            foreach (string raw in lines)
+            {
+                string line = raw.Trim();
+                if (line.Length == 0) continue;
+                string[] parts = line.Split(new char[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length < 2) continue;
+                string hash = parts[0].Trim();
+                string name = parts[parts.Length - 1].Trim().TrimStart('*');
+                if (!string.Equals(name, fileName, StringComparison.OrdinalIgnoreCase)) continue;
+                if (!Regex.IsMatch(hash, @"^[0-9a-fA-F]{64}$", RegexOptions.CultureInvariant)) return null;
+                return hash;
+            }
+            return null;
+        }
+
+        internal static string ComputeSha256(string file)
+        {
+            using (SHA256 sha = SHA256.Create())
+            using (FileStream stream = File.OpenRead(file))
+            {
+                return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "");
+            }
+        }
+
+        internal static bool InstallerMatchesVersion(string file, string version)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(file) || !File.Exists(file)) return false;
+                FileVersionInfo vi = FileVersionInfo.GetVersionInfo(file);
+                bool fileOk = VersionUtil.StampMatches(vi.FileVersion, version);
+                bool productOk = VersionUtil.StampMatches(vi.ProductVersion, version);
+                // Inno Setup writes both ProductVersion and FileVersion from VersionInfo directives.
+                // Require both when ProductVersion is present; refuse mismatched metadata.
+                return fileOk && (string.IsNullOrEmpty(vi.ProductVersion) || productOk);
+            }
+            catch { return false; }
+        }
+
+        internal static void CleanupDirectory(string dir)
+        {
+            try { if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir)) Directory.Delete(dir, true); } catch { }
         }
     }
 }

@@ -111,6 +111,7 @@ namespace ZzuliApp
         private System.Windows.Forms.Timer uiSyncTimer;
         private System.Windows.Forms.Timer trimTimer;
         private System.Windows.Forms.Timer animTimer;
+        private System.Windows.Forms.Timer installerSignalTimer;
         private int animTick = 0;
         private string lastStatusSig = "";
         private bool closingForQuit = false;
@@ -178,7 +179,8 @@ namespace ZzuliApp
                 if (view == "main" && cfg.HasAccount() && !daemon.IsRunning)
                     daemon.RequestCheck();
                 AutoRefreshPingIfNeeded();
-                CheckUpdate(false);
+                ShowUpdateOutcomeIfAny();
+                if (cfg.autoCheckUpdates || cfg.autoInstallUpdates) CheckUpdate(false);
                 ThreadPool.QueueUserWorkItem(delegate { try { Thread.Sleep(4000); MemoryTrim.Trim(); } catch { } });
             };
             daemon.StatusChanged += OnDaemonStatusChanged;
@@ -206,6 +208,55 @@ namespace ZzuliApp
             uiSyncTimer.Interval = 2000;
             uiSyncTimer.Tick += delegate { SyncStatusFromDisk(); };
             uiSyncTimer.Start();
+
+            // This timer stays active even while the window is hidden in the tray, so an
+            // installer or updater can ask the running instance to exit gracefully.
+            installerSignalTimer = new System.Windows.Forms.Timer();
+            installerSignalTimer.Interval = 1000;
+            installerSignalTimer.Tick += delegate
+            {
+                if (closingForQuit) return;
+                try
+                {
+                    if (UpdateLock.IsActive(Paths.UpdateLockPath))
+                    {
+                        Logger.Log("update/install: active lock detected, exiting gracefully");
+                        ExitForUpdate();
+                    }
+                    else
+                    {
+                        UpdateLock.CleanupStale(Paths.UpdateLockPath);
+                        int upid = Thread.VolatileRead(ref launchedUpdaterPid);
+                        if (upid > 0)
+                        {
+                            bool alive = false;
+                            try { using (Process up = Process.GetProcessById(upid)) alive = !up.HasExited; }
+                            catch (ArgumentException) { alive = false; }
+                            if (!alive)
+                            {
+                                Interlocked.Exchange(ref launchedUpdaterPid, 0);
+                                string msg = "更新程序未完成安装，已取消更新。";
+                                try
+                                {
+                                    if (File.Exists(Paths.UpdateResultPath))
+                                    {
+                                        string text = File.ReadAllText(Paths.UpdateResultPath).Trim();
+                                        if (text.Length > 0) msg = text;
+                                        File.Delete(Paths.UpdateResultPath);
+                                    }
+                                }
+                                catch { }
+                                Logger.Log("update: updater exited before coordination; update cancelled");
+                                SetUpdateStatus(msg, "err");
+                                ResetUpdateBusy();
+                                ToastAlways("更新失败", msg);
+                            }
+                        }
+                    }
+                }
+                catch { }
+            };
+            installerSignalTimer.Start();
 
             trimTimer = new System.Windows.Forms.Timer();
             trimTimer.Interval = 180000;
@@ -2595,6 +2646,10 @@ namespace ZzuliApp
             for (int i = 0; i < AdvCount; i++) advInputs[i] = null;
             advErrLabel = null;
             advSaveBtn = null;
+            updCheckBtn = null;
+            updStatusLabel = null;
+            updAutoCheckToggle = null;
+            updAutoInstallToggle = null;
             EnsureAdvDraft();
             int W = PageW();
 
@@ -2667,12 +2722,59 @@ namespace ZzuliApp
             });
             Put(bDir, 146, y4 + 46, 128, 34, true);
 
-            int yu = y4 + h4 + 12;
-            MakeCard(0, yu, W, 66);
-            CardLbl("当前版本 v" + AppInfo.Version, Ui.PSection, FontStyle.Bold, Theme.Text, 18, yu + 14, W - 170, 36, ContentAlignment.MiddleLeft, false);
-            Put(Btn("检查更新", BtnKind.Ghost, Ui.PSmall, delegate { CheckUpdate(true); }), W - 138, yu + 15, 120, 36, true);
+            int yu = y4 + h4 + 12, hu = 208;
+            MakeCard(0, yu, W, hu);
+            CardLbl("版本更新", Ui.PSection, FontStyle.Bold, Theme.Text, 18, yu + 14, 240, 24, ContentAlignment.MiddleLeft, false);
+            CardLbl("当前版本 v" + AppInfo.Version, Ui.PSmall, FontStyle.Regular, Theme.Text, 18, yu + 44, W - 170, 22, ContentAlignment.MiddleLeft, false);
+            updCheckBtn = Btn("检查更新", BtnKind.Ghost, Ui.PSmall, delegate { CheckUpdate(true); });
+            Put(updCheckBtn, W - 138, yu + 40, 120, 36, true);
+
+            CardLbl("自动检查更新", Ui.PBody, FontStyle.Bold, Theme.Text, 18, yu + 82, W - 100, 20, ContentAlignment.MiddleLeft, false);
+            CardLbl("启动时后台检查 GitHub 上最新正式版本（默认开启）。", Ui.PTiny, FontStyle.Regular, Theme.Muted, 18, yu + 102, W - 100, 20, ContentAlignment.MiddleLeft, false);
+            updAutoCheckToggle = new ToggleSwitch();
+            updAutoCheckToggle.Checked = cfg.autoCheckUpdates;
+            Put(updAutoCheckToggle, W - 18 - 44, yu + 86, 44, 26, true);
+
+            CardLbl("自动安装更新", Ui.PBody, FontStyle.Bold, Theme.Text, 18, yu + 128, W - 100, 20, ContentAlignment.MiddleLeft, false);
+            CardLbl("发现新版本后自动下载、校验并静默安装（默认关闭）。", Ui.PTiny, FontStyle.Regular, Theme.Muted, 18, yu + 148, W - 100, 20, ContentAlignment.MiddleLeft, false);
+            updAutoInstallToggle = new ToggleSwitch();
+            updAutoInstallToggle.Checked = cfg.autoInstallUpdates;
+            updAutoInstallToggle.Enabled = cfg.autoCheckUpdates;
+            Put(updAutoInstallToggle, W - 18 - 44, yu + 132, 44, 26, true);
+
+            updStatusLabel = CardLbl(updStatusText, Ui.PTiny, FontStyle.Regular, Theme.TextOf(updStatusTone), 18, yu + 174, W - 36, 26, ContentAlignment.TopLeft, true);
+            updAutoCheckToggle.CheckedChanged += delegate
+            {
+                if (updToggleSync) return;
+                bool on = updAutoCheckToggle.Checked;
+                string err;
+                if (!WriteConfig(delegate(AppConfig d) { d.autoCheckUpdates = on; if (!on) d.autoInstallUpdates = false; }, out err))
+                {
+                    SyncUpdateToggles();
+                    ToastAlways("保存失败", err);
+                    return;
+                }
+                SyncUpdateToggles();
+                UpdateUpdateUi();
+            };
+            updAutoInstallToggle.CheckedChanged += delegate
+            {
+                if (updToggleSync) return;
+                bool on = updAutoInstallToggle.Checked;
+                string err;
+                if (!WriteConfig(delegate(AppConfig d) { d.autoInstallUpdates = on; if (on) d.autoCheckUpdates = true; }, out err))
+                {
+                    SyncUpdateToggles();
+                    ToastAlways("保存失败", err);
+                    return;
+                }
+                SyncUpdateToggles();
+                UpdateUpdateUi();
+            };
+            SyncUpdateToggles();
+            UpdateUpdateUi();
             // 服务管理
-            int y5 = yu + 78, h5 = 120;
+            int y5 = yu + hu + 12, h5 = 120;
             MakeCard(0, y5, W, h5);
             CardLbl("服务管理", Ui.PSection, FontStyle.Bold, Theme.Text, 18, y5 + 14, 300, 24, ContentAlignment.MiddleLeft, false);
             string impact = "停止后台守护和自动重连。" + (cfg.autoStart ? "下次登录 Windows 仍会自启。" : "下次登录 Windows 不会自启。");
@@ -2971,45 +3073,267 @@ namespace ZzuliApp
         }
 
         private int updateBusy;
+        private int launchedUpdaterPid;
+        private FlatButton updCheckBtn;
+        private Label updStatusLabel;
+        private ToggleSwitch updAutoCheckToggle, updAutoInstallToggle;
+        private string updStatusText = "尚未检查更新";
+        private string updStatusTone = "muted";
+        private bool updToggleSync = false;
+
+        private void LogUpdate(string msg)
+        {
+            try { Logger.Log(msg); } catch { }
+        }
+
+        private bool PostUi(Action action)
+        {
+            try
+            {
+                if (IsDisposed || !IsHandleCreated) return false;
+                BeginInvoke(action);
+                return true;
+            }
+            catch { return false; }
+        }
+
+        private void SyncUpdateToggles()
+        {
+            updToggleSync = true;
+            try
+            {
+                if (updAutoCheckToggle != null && !updAutoCheckToggle.IsDisposed)
+                {
+                    updAutoCheckToggle.Checked = cfg.autoCheckUpdates;
+                    updAutoCheckToggle.Invalidate();
+                }
+                if (updAutoInstallToggle != null && !updAutoInstallToggle.IsDisposed)
+                {
+                    updAutoInstallToggle.Checked = cfg.autoInstallUpdates;
+                    updAutoInstallToggle.Enabled = cfg.autoCheckUpdates;
+                    updAutoInstallToggle.Invalidate();
+                }
+            }
+            finally { updToggleSync = false; }
+        }
+
+        private void UpdateUpdateUi()
+        {
+            if (updStatusLabel != null && !updStatusLabel.IsDisposed)
+            {
+                updStatusLabel.Text = updStatusText ?? "";
+                updStatusLabel.ForeColor = Theme.TextOf(updStatusTone);
+            }
+            if (updCheckBtn != null && !updCheckBtn.IsDisposed)
+            {
+                bool busy = Thread.VolatileRead(ref updateBusy) != 0;
+                updCheckBtn.Enabled = !busy;
+                updCheckBtn.Text = busy ? "正在处理…" : "检查更新";
+                updCheckBtn.Invalidate();
+            }
+        }
+
+        private void SetUpdateStatus(string text, string tone)
+        {
+            updStatusText = text ?? "";
+            updStatusTone = string.IsNullOrEmpty(tone) ? "muted" : tone;
+            UpdateUpdateUi();
+        }
+
+        private void ResetUpdateBusy()
+        {
+            Interlocked.Exchange(ref updateBusy, 0);
+            UpdateUpdateUi();
+        }
+
+        private void ShowUpdateOutcomeIfAny()
+        {
+            try
+            {
+                if (File.Exists(Paths.UpdateResultPath))
+                {
+                    string msg = File.ReadAllText(Paths.UpdateResultPath).Trim();
+                    try { File.Delete(Paths.UpdateResultPath); } catch { }
+                    if (msg.Length > 0) ToastAlways("更新未完成", msg);
+                    updStatusText = msg.Length > 0 ? msg : "上次更新未完成。";
+                    updStatusTone = "warn";
+                }
+                if (File.Exists(Paths.UpdateJournalPath))
+                {
+                    try { File.Delete(Paths.UpdateJournalPath); } catch { }
+                    Logger.Log("update: found leftover journal from an interrupted update; continuing with current version");
+                    if (updStatusText == "尚未检查更新")
+                    {
+                        updStatusText = "上次更新被中断，当前版本继续运行。";
+                        updStatusTone = "warn";
+                    }
+                }
+            }
+            catch { }
+        }
+
         private void CheckUpdate(bool manual)
         {
-            if (Interlocked.Exchange(ref updateBusy, 1) != 0) return;
+            if (Interlocked.Exchange(ref updateBusy, 1) != 0)
+            {
+                if (manual) ToastAlways("版本更新", "当前正在检查或下载更新，请稍候。");
+                return;
+            }
+            SetUpdateStatus("正在检查更新…", "accent");
             ThreadPool.QueueUserWorkItem(delegate
             {
-                string latest = null;
-                bool failed = false;
-                try { latest = UpdateClient.Check(); } catch { failed = true; }
-                try { BeginInvoke((Action)delegate
-                {
-                    if (closingForQuit || IsDisposed) { Interlocked.Exchange(ref updateBusy, 0); return; }
-                    if (latest == null || (!manual && !Visible))
-                    {
-                        Interlocked.Exchange(ref updateBusy, 0);
-                        if (manual) ToastAlways(failed ? "检查更新失败" : "已是最新版本", failed ? "请检查网络连接。" : AppInfo.Version);
-                        return;
-                    }
-                    if (!AppDialog.Confirm(this, "发现新版本", "v" + latest + " 已发布，是否下载并安装？安装时程序将退出。", "更新", false))
-                    { Interlocked.Exchange(ref updateBusy, 0); return; }
-                    ThreadPool.QueueUserWorkItem(delegate
-                    {
-                        string installer = null;
-                        try { installer = UpdateClient.Download(latest); } catch { }
-                        try { BeginInvoke((Action)delegate
-                        {
-                            Interlocked.Exchange(ref updateBusy, 0);
-                            if (closingForQuit || IsDisposed) return;
-                            if (installer == null) { ToastAlways("更新失败", "下载或校验失败，请重试。"); return; }
-                            try
-                            {
-                                // Interactive installer waits for the application mutex to be released.
-                                Process.Start(installer);
-                                Quit();
-                            }
-                            catch { ToastAlways("更新失败", "无法启动安装程序。"); }
-                        }); } catch (InvalidOperationException) { Interlocked.Exchange(ref updateBusy, 0); }
-                    });
-                }); } catch (InvalidOperationException) { Interlocked.Exchange(ref updateBusy, 0); }
+                UpdateInfo info = null;
+                UpdateException error = null;
+                try { info = UpdateClient.Check(); }
+                catch (UpdateException ex) { error = ex; }
+                catch (Exception ex) { error = new UpdateException(UpdateErrorKind.Unknown, "检查更新失败。", ex); }
+                if (!PostUi(delegate { HandleUpdateCheckResult(info, error, manual); })) ResetUpdateBusy();
             });
+        }
+
+        private void HandleUpdateCheckResult(UpdateInfo info, UpdateException error, bool manual)
+        {
+            if (closingForQuit || IsDisposed) { ResetUpdateBusy(); return; }
+            if (error != null)
+            {
+                string msg = string.IsNullOrEmpty(error.Message) ? "检查更新失败。" : error.Message;
+                SetUpdateStatus("更新检查失败：" + msg, "err");
+                LogUpdate("update check failed: " + msg);
+                ResetUpdateBusy();
+                if (manual) ToastAlways("检查更新失败", msg);
+                return;
+            }
+            if (info == null)
+            {
+                SetUpdateStatus("已是最新版本 v" + AppInfo.Version, "ok");
+                ResetUpdateBusy();
+                if (manual) ToastAlways("检查更新", "当前已是最新版本 v" + AppInfo.Version);
+                return;
+            }
+            SetUpdateStatus("发现新版本 v" + info.Version, "warn");
+            if (!manual && !cfg.autoInstallUpdates)
+            {
+                ResetUpdateBusy();
+                ToastAlways("发现新版本", "v" + info.Version + " 已发布，可在「高级设置 → 版本更新」中安装。");
+                return;
+            }
+            if (manual && !cfg.autoInstallUpdates)
+            {
+                bool yes = AppDialog.Confirm(this, "发现新版本",
+                    "v" + info.Version + " 已发布（当前 v" + AppInfo.Version + "）。\n是否下载并安装？安装时程序会自动退出，完成后重新启动。",
+                    "下载并安装", false);
+                if (!yes)
+                {
+                    SetUpdateStatus("已取消更新", "muted");
+                    ResetUpdateBusy();
+                    return;
+                }
+            }
+            SetUpdateStatus("正在下载 v" + info.Version + "… 0%", "accent");
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                string installer = null;
+                UpdateException derr = null;
+                int lastPct = -1;
+                try
+                {
+                    installer = UpdateClient.Download(info.Version, delegate(int pct)
+                    {
+                        if (pct == lastPct) return;
+                        lastPct = pct;
+                        PostUi(delegate
+                        {
+                            if (updStatusText.StartsWith("正在下载", StringComparison.Ordinal))
+                                SetUpdateStatus("正在下载 v" + info.Version + "… " + pct + "%", "accent");
+                        });
+                    });
+                }
+                catch (UpdateException ex) { derr = ex; }
+                catch (Exception ex) { derr = new UpdateException(UpdateErrorKind.Unknown, "下载更新失败。", ex); }
+                if (!PostUi(delegate { HandleUpdateDownloadResult(info, installer, derr); }))
+                {
+                    ResetUpdateBusy();
+                    if (installer != null) UpdateClient.CleanupDirectory(Path.GetDirectoryName(installer));
+                }
+            });
+        }
+
+        private void HandleUpdateDownloadResult(UpdateInfo info, string installer, UpdateException error)
+        {
+            if (closingForQuit || IsDisposed)
+            {
+                ResetUpdateBusy();
+                if (installer != null) UpdateClient.CleanupDirectory(Path.GetDirectoryName(installer));
+                return;
+            }
+            if (error != null)
+            {
+                string msg = string.IsNullOrEmpty(error.Message) ? "下载或校验失败，请重试。" : error.Message;
+                SetUpdateStatus("更新失败：" + msg, "err");
+                LogUpdate("update download failed: " + error.Kind + ": " + msg);
+                ResetUpdateBusy();
+                ToastAlways("更新失败", msg);
+                return;
+            }
+            if (!LaunchUpdater(info.Version, installer)) ResetUpdateBusy();
+        }
+
+        private bool LaunchUpdater(string version, string installer)
+        {
+            try
+            {
+                string appDir = Path.GetDirectoryName(Application.ExecutablePath);
+                string updaterSrc = Path.Combine(appDir, "ZzuliUpdater.exe");
+                if (!File.Exists(updaterSrc))
+                {
+                    string msg = "缺少更新程序 ZzuliUpdater.exe，请重新安装本软件。";
+                    SetUpdateStatus("更新失败：" + msg, "err");
+                    ToastAlways("更新失败", msg);
+                    return false;
+                }
+                string updateDir = Path.GetDirectoryName(installer);
+                string updaterCopy = Path.Combine(updateDir, "ZzuliUpdater.exe");
+                if (!string.Equals(Path.GetFullPath(updaterSrc), Path.GetFullPath(updaterCopy), StringComparison.OrdinalIgnoreCase))
+                    File.Copy(updaterSrc, updaterCopy, true);
+                string args = "--installer \"" + installer + "\" --target-version " + version +
+                    " --app-dir \"" + appDir + "\" --main-exe \"" + Application.ExecutablePath + "\" --wait-pid " + Process.GetCurrentProcess().Id +
+                    " --log \"" + Paths.UpdateLogPath + "\" --lock \"" + Paths.UpdateLockPath + "\" --result \"" + Paths.UpdateResultPath +
+                    "\" --journal \"" + Paths.UpdateJournalPath + "\"";
+                ProcessStartInfo psi = new ProcessStartInfo(updaterCopy, args);
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.WorkingDirectory = updateDir;
+                Process updater = Process.Start(psi);
+                if (updater == null) throw new Exception("无法启动更新程序。");
+                UpdateLock.Write(Paths.UpdateLockPath, updater.Id);
+                Interlocked.Exchange(ref launchedUpdaterPid, updater.Id);
+                Logger.Log("update: launched updater pid=" + updater.Id + " target=v" + version);
+                SetUpdateStatus("正在退出并安装 v" + version + "…", "accent");
+                ExitForUpdate();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Logger.Log("update launch failed: " + ex.GetType().Name + ": " + ex.Message);
+                string msg = "无法启动更新程序：" + ex.Message;
+                SetUpdateStatus("更新失败：" + msg, "err");
+                ToastAlways("更新失败", msg);
+                return false;
+            }
+        }
+
+        private void ExitForUpdate()
+        {
+            if (closingForQuit) return;
+            closingForQuit = true;
+            Logger.Log("ui: exiting for update/install");
+            try { if (installerSignalTimer != null) installerSignalTimer.Stop(); } catch { }
+            try { if (uiSyncTimer != null) uiSyncTimer.Stop(); } catch { }
+            try { if (trimTimer != null) trimTimer.Stop(); } catch { }
+            try { if (animTimer != null) animTimer.Stop(); } catch { }
+            try { daemon.Shutdown(); } catch { }
+            try { Notifier.ClearTray(tray); if (tray != null) { tray.Visible = false; tray.Dispose(); tray = null; } } catch { }
+            try { Application.Exit(); } catch { }
         }
 
         private void WriteQuitMarker()
@@ -3035,6 +3359,7 @@ namespace ZzuliApp
             closingForQuit = true;
             Logger.Log("ui: quit requested, stopping services");
             WriteQuitMarker();
+            try { if (installerSignalTimer != null) installerSignalTimer.Stop(); } catch { }
             try { if (uiSyncTimer != null) uiSyncTimer.Stop(); } catch { }
             try { if (trimTimer != null) trimTimer.Stop(); } catch { }
             try { if (animTimer != null) animTimer.Stop(); } catch { }
@@ -3059,6 +3384,7 @@ namespace ZzuliApp
                 WriteQuitMarker();
                 try { AutoStart.RemoveWatchdogTask(); } catch { }
                 try { daemon.Shutdown(); } catch { }
+                try { if (installerSignalTimer != null) installerSignalTimer.Stop(); } catch { }
                 try { if (uiSyncTimer != null) uiSyncTimer.Stop(); } catch { }
                 try { if (trimTimer != null) trimTimer.Stop(); } catch { }
                 try { if (animTimer != null) animTimer.Stop(); } catch { }
@@ -3072,6 +3398,7 @@ namespace ZzuliApp
         private void MainForm_FormClosed(object sender, FormClosedEventArgs e)
         {
             try { Microsoft.Win32.SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged; } catch { }
+            try { if (installerSignalTimer != null) { installerSignalTimer.Stop(); installerSignalTimer.Dispose(); } } catch { }
             try { if (uiSyncTimer != null) { uiSyncTimer.Stop(); uiSyncTimer.Dispose(); } } catch { }
             try { if (trimTimer != null) { trimTimer.Stop(); trimTimer.Dispose(); } } catch { }
             try { if (animTimer != null) { animTimer.Stop(); animTimer.Dispose(); } } catch { }

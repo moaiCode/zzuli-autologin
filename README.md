@@ -1,53 +1,63 @@
-# ZzuliAutoLogin v2.3.4 · Windows 验收修复版
+# ZzuliAutoLogin v2.4.0 · Windows 安装版
 
-郑州轻工业大学校园网自动登录工具。基于 2026-12-29 完整交付中的现有 C# / WinForms 工程，保留原有学校标识、门户协议、五页导航、三种主题、托盘、单实例、配置热加载、自动重连与看门狗，不迁移技术栈，不添加第三方运行时或 NuGet 依赖。
+郑州轻工业大学校园网自动登录工具。基于既有 C# / WinForms / .NET Framework 4.x 工程，不引入第三方运行时或 NuGet 依赖，保留校徽、门户协议、导航页面、主题、托盘、单实例、配置热加载、自动重连、网络诊断与看门狗。
 
-**当前状态（2026-12-29）：** 已在 Windows 上完成编译、离线自测，并在本机完成浅/深主题、配置迁移、诊断与高级设置界面、看门狗注册验收；真实校园网门户认证、无线切换与高 DPI 等仍见 `TEST-REPORT.md` 待测项。到 [Releases](../../releases/latest) 可下载最新构建。
+v2.4.0 起改为标准 Windows 安装程序交付，并内置版本检查与自动更新。
 
-## 在 Windows 上使用
+## 安装与升级
 
-1. 将压缩包完整解压到一个可写、长期保留的目录，不要在压缩包内直接运行脚本。
-2. 先双击 `一键测试.cmd`，执行离线编译及自测。测试使用虚拟凭据，不访问校园网、不改现有配置。
-3. 双击 `一键编译.cmd`。脚本使用 `%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe` 编译 x64 单文件 `ZzuliAutoLogin.exe`，内嵌原有校徽。
-4. 若编译成功，确认显示 Build OK 和 SHA256。若任何一步失败，先保存错误信息，不要运行旧二进制。
-5. 将旧程序通过托盘“退出并停止所有服务”关闭，再启动新程序。不要同时运行两个版本。若准备长期使用新版本，放在最终位置后再启动，以便开机自启和计划任务指向正确位置。
-6. 核对账号、联网方式、自动保持连接及开机自启设置，再逐项执行 TEST-REPORT.md 的人工测试。
+- 下载 `ZzuliAutoLogin-v2.4.0-Setup-x64.exe`，双击按中文向导安装；默认安装到当前用户目录 `%LOCALAPPDATA%\Programs\ZzuliAutoLogin`，无需管理员权限。
+- 支持 Windows 10/11 x64；首次安装、覆盖升级、重新安装与通过“设置 → 应用”卸载。
+- 用户数据保留在 `%APPDATA%\ZzuliAutoLogin`，与安装目录分离；升级、重装和卸载默认保留配置、DPAPI 加密凭据、日志及偏好。
+- 安装和卸载会协调退出主程序、清除看门狗计划任务与旧自启项，再写入新的自启路径。
+- 原便携版用户：先退出正在运行的旧版，直接运行安装程序即可。安装程序会结束旧便携进程，将原 `HKCU\Run` 自启项和看门狗任务改到安装目录；配置仍位于 `%APPDATA%\ZzuliAutoLogin`，无需重新录入账号。安装完成后可自行删除旧便携目录，避免误启动。
+- 需要回退旧便携版时，请先退出新版并重新安装旧版；旧版不识别加密密码字段，可能需要重新录入账号。
 
-也可在解压目录打开 PowerShell：
+## 自动更新
+
+“高级设置 → 版本更新”显示当前版本，提供“检查更新”以及两个持久化开关：
+
+- **自动检查更新**（默认开启）：启动后后台检查 GitHub 最新正式 Release。
+- **自动安装更新**（默认关闭）：发现新版本后自动下载、校验并静默安装。
+
+更新流程：比较语义化版本（忽略预发布版本和草稿）→ 下载官方 `ZzuliAutoLogin-vX.Y.Z-Setup-x64.exe` → 校验 SHA256、安装包版本戳与文件头 → 启动临时目录中的轻量更新程序 `ZzuliUpdater.exe` → 通过 `update.lock` 协调结束主程序、守护线程与看门狗 → 等待旧进程退出 → 静默安装 → 校验安装版本并启动新版 → 清理临时文件。安装失败或新版启动失败时恢复备份的旧主程序并重新启动旧版。更新程序仅在更新时运行，不常驻后台。
+
+SHA256 用于完整性校验，不能替代可信数字签名。当前版本未使用代码签名证书，Windows 可能显示未知发布者提示；程序不会绕过系统安全机制。
+
+## 开发、构建与测试
+
+在 Windows 上使用仓库根目录脚本（PowerShell 7 或 Windows PowerShell 5.1 均可）：
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\test.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build-installer.ps1
 ```
 
-脚本执行策略调整只作用于本次 PowerShell 进程，无需修改系统全局策略。
-
-## 设置与兼容性
-
-- 配置与日志目录：`%APPDATA%\ZzuliAutoLogin`。
-- 旧版明文密码配置会在成功读取时尝试迁移为 Windows DPAPI CurrentUser 密文（`passwordProtected`），同时按新版格式重写备份；保存失败会记录日志。新配置文件不再写出 `password` 字段。
-- DPAPI 与当前 Windows 用户环境绑定。复制文件到其他账户/系统后可能无法解密，需要重新输入账号密码。
-- 若主配置无法读取或解密，程序会先尝试 `.bak`；在任何重写之前会把原配置保留为 `config.json.unreadable`（不覆盖已有保留文件），避免重新录入账号时丢失旧密文。主配置与备份都无法解密时会记录日志并进入空白配置，不会回退读取旧的明文 `password` 字段。
-- 用户主动退出：停止守护、写入主动退出标记，并尝试移除看门狗；开机自启偏好不变。仅关闭窗口且自动保持连接开启时，仍按原有设计隐藏到托盘。
-- 暂停自动保持连接不会主动断开当前网络；概览所示为最近检测结果，可手动检测或尝试连接。
-- 不推荐直接回退到旧版：旧版不识别加密后的密码字段。如果确需回退，应关闭新版，并在旧版按需重新录入账号；旧版明文存储有泄露风险。
-- 本次压缩包不含个人配置、历史状态、日志、旧二进制及原包的调试脚本。原完整交付的部分测试材料中存在疑似真实凭据。如果这些凭据真实可用，请尽快更换密码，并自行检查、清理旧日志、历史压缩包及配置备份。本次清理不等同于删除用户电脑上以前的明文文件，也不代表安全擦除。
+- `VERSION` 是唯一版本号来源；`build.ps1` 生成临时版本信息并编译 `ZzuliAutoLogin.exe` 与更新器 `ZzuliUpdater.exe`，使用 `/warn:4 /warnaserror+ /platform:x64`，先编译到临时文件并校验版本戳后原子替换。
+- `build-installer.ps1` 调用 Inno Setup 6 的 `ISCC.exe` 生成 `dist\ZzuliAutoLogin-v{version}-Setup-x64.exe` 与 `dist\SHA256SUMS.txt`；可用环境变量 `ISCC` 指定编译器路径，未指定时自动查找常见安装位置。
+- `test.ps1` 编译并运行离线自测（`tests/SmokeTests.cs`）以及独立更新器集成测试（`tests/UpdateFlowTests.ps1`）。
+- Windows 安装/升级/迁移/卸载/真实更新器端到端测试见 `tests/InstallerTests.ps1`；测试会备份并恢复真实 `%APPDATA%\ZzuliAutoLogin`、自启项和计划任务，运行前请关闭正在使用的主程序。
+- 真实校园网认证、有线无线切换依赖校园网络环境，不在自动化测试范围内。
 
 ## 目录结构
 
-- `src/`：13 个 C# 核心源文件
-- `VERSION`：版本号单一来源（当前 `2.3.4`），由 `build.ps1` 注入 exe 版本信息
-- `assets/`：原有应用校徽及预览资源
-- `tests/SmokeTests.cs`：离线配置、诊断及脱敏自测
-- `build.ps1`、`一键编译.cmd`：Windows 编译
-- `test.ps1`、`一键测试.cmd`：Windows 自测
-- `.github/workflows/release.yml`：推送 `v*` tag 时触发发布；校验 tag 与 `VERSION` 一致，从 `CHANGELOG.md` 提取说明，不覆盖既有 Release
+- `src/`：主程序核心源码（配置、认证、守护、UI、更新客户端），`UpdaterProgram.cs` 为独立更新器入口，`UpdateLock.cs` 由主程序与更新器共享
+- `installer/setup.iss`、`installer/ChineseSimplified.isl`：Inno Setup 安装脚本与简体中文语言文件
+- `assets/`：校徽源资源
+- `tests/`：离线自测、更新器集成测试、安装器实测脚本与配置测试夹具
+- `.github/workflows/ci.yml`：分支与 PR 的编译、自测、安装包构建校验（不发布）
+- `.github/workflows/release.yml`：仅 `vX.Y.Z` 正式标签触发，严格校验版本、测试、构建、校验资产并创建 Release；不覆盖已有 Release
+- `README.md`、`CHANGELOG.md`、`TEST-REPORT.md`、`UI-DESIGN.md`：使用、变更、实测记录与界面约定
 
 ## 发布（维护者）
 
-1. 更新 `VERSION` 和 `CHANGELOG.md` 顶部对应版本小节，提交并推送到 `main`（推送 `main` 不会触发发布）。
-2. 创建并推送匹配的 tag，例如 `git tag v2.3.2`、`git push origin v2.3.2`。
-3. Release 工作流会运行测试、编译并校验版本戳、打包 `zzuli-autologin-v{version}.zip`，然后创建 Release；若同版本 Release 已存在会失败而不是覆盖附件。需要修改时请提升版本号并推送新 tag。
-- `UI-DESIGN.md`：本次界面设计基线及交互约定
-- `CHANGELOG.md`：改动与边界
-- `TEST-REPORT.md`：实际已验证的项目与待测步骤
+1. 更新 `VERSION` 与 `CHANGELOG.md` 顶部 `# vX.Y.Z` 小节并提交。
+2. 推送与 `VERSION` 一致的正式标签，例如 `v2.4.0`；工作流会运行自测、编译两个 exe、校验版本戳、构建安装包与 `SHA256SUMS.txt`，并创建 Release。
+3. 若同版本 Release 已存在，工作流会失败而不是覆盖附件；需要修改时请提升版本号并推送新标签。
+
+配置、DPAPI 失败处理与诊断说明：
+
+- 配置与日志目录为 `%APPDATA%\ZzuliAutoLogin`。密码使用 Windows DPAPI CurrentUser 加密保存为 `passwordProtected`，新配置不写明文 `password`。
+- 主配置无法读取/解密时尝试 `.bak`，并在重写前将不可读原文件保留为 `config.json.unreadable`；两份均不可解密时记录日志并进入空白配置，不回退旧明文字段。
+- 进入网络诊断页时，首次进入、无结果或距上次测试超过 180 秒会自动执行完整诊断；180 秒内直接显示已有结果。网络从非在线恢复为在线时后台自动诊断一次；页面底部“上次测试”每 2 秒刷新。

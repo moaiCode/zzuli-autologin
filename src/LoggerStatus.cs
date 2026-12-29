@@ -218,15 +218,15 @@ namespace ZzuliApp
         [DllImport("kernel32.dll")]
         private static extern bool SetProcessWorkingSetSize(IntPtr hProcess, IntPtr min, IntPtr max);
 
-        private static long lastTrimTicks = 0;
+        private static DateTime lastTrimUtc = DateTime.MinValue;
 
         public static void Trim()
         {
             try
             {
-                long now = Environment.TickCount;
-                if (now - lastTrimTicks < 20000) return; // never trim more than once per 20s
-                lastTrimTicks = now;
+                DateTime now = DateTime.UtcNow;
+                if ((now - lastTrimUtc).TotalMilliseconds < 20000) return; // never trim more than once per 20s
+                lastTrimUtc = now;
                 GC.Collect();
                 GC.WaitForPendingFinalizers();
                 GC.Collect();

@@ -31,6 +31,9 @@ namespace ZzuliApp
                 }
             }
 
+            // An active update/install owns the program directory; do not start a second copy.
+            if (UpdateLock.IsActive(Paths.UpdateLockPath)) return;
+
             // single instance
             bool created;
             mutex = new Mutex(true, MutexName, out created);
@@ -41,6 +44,7 @@ namespace ZzuliApp
             }
             // 正常启动：清除上次主动退出的标记，恢复看门狗拉起能力
             try { if (File.Exists(Paths.QuitMarkerPath)) File.Delete(Paths.QuitMarkerPath); } catch { }
+            UpdateLock.CleanupStale(Paths.UpdateLockPath);
 
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
@@ -91,6 +95,8 @@ namespace ZzuliApp
             {
                 // 用户主动退出并停止服务后不再拉起，直到用户下次正常启动（启动时清除标记）
                 if (File.Exists(Paths.QuitMarkerPath)) return;
+                if (UpdateLock.IsActive(Paths.UpdateLockPath)) return;
+                UpdateLock.CleanupStale(Paths.UpdateLockPath);
                 AppConfig policy = AppConfig.LoadStrict();
                 if (policy == null || !policy.HasAccount() || !policy.autoStart || !policy.keepAlive) return;
                 Mutex existing;

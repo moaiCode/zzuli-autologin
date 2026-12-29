@@ -42,6 +42,10 @@ namespace ZzuliApp
         public bool notifyWifi = true;          // WiFi 自动重连
         public bool notifySound = false;        // 通知提示音
 
+        // 版本更新设置（旧配置缺省时自动采用默认值）
+        public bool autoCheckUpdates = true;    // 启动时自动检查更新
+        public bool autoInstallUpdates = false; // 发现更新后自动下载并安装
+
         public int checkIntervalSec = 60;
         public int wifiRetryIntervalSec = 15;
         public int probeTimeoutMs = 6000;
@@ -328,6 +332,8 @@ namespace ZzuliApp
             notifyNight = o.notifyNight;
             notifyWifi = o.notifyWifi;
             notifySound = o.notifySound;
+            autoCheckUpdates = o.autoCheckUpdates;
+            autoInstallUpdates = o.autoInstallUpdates;
             checkIntervalSec = o.checkIntervalSec;
             wifiRetryIntervalSec = o.wifiRetryIntervalSec;
             probeTimeoutMs = o.probeTimeoutMs;
@@ -414,6 +420,10 @@ namespace ZzuliApp
         public static string LogPath { get { return Path.Combine(AppDir, "auto-login.log"); } }
         public static string StatusPath { get { return Path.Combine(AppDir, "status.json"); } }
         public static string QuitMarkerPath { get { return Path.Combine(AppDir, "quit.flag"); } }
+        public static string UpdateLockPath { get { return Path.Combine(AppDir, "update.lock"); } }
+        public static string UpdateLogPath { get { return Path.Combine(AppDir, "update.log"); } }
+        public static string UpdateResultPath { get { return Path.Combine(AppDir, "update-result.txt"); } }
+        public static string UpdateJournalPath { get { return Path.Combine(AppDir, "update.journal"); } }
     }
 }
 
