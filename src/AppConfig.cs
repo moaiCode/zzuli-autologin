@@ -125,7 +125,8 @@ namespace ZzuliApp
             {
                 if (!File.Exists(path)) return "";
                 string dest = path + ".unreadable";
-                if (!File.Exists(dest)) File.Copy(path, dest, false);
+                if (File.Exists(dest)) dest += "." + Guid.NewGuid().ToString("N");
+                File.Copy(path, dest, false);
                 return dest;
             }
             catch { return ""; }
@@ -149,6 +150,7 @@ namespace ZzuliApp
                     catch { c = null; }
                     if (c == null)
                     {
+                        PreserveUnreadable(Paths.ConfigPath + ".bak");
                         Logger.Log("config cannot be read or decrypted by this Windows user" +
                             (preserved.Length > 0 ? "; original preserved as " + Path.GetFileName(preserved) : ""));
                         return new AppConfig();
