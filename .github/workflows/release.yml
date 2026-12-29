@@ -42,7 +42,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = "v2.3.1"
-          $notes = @"
+          $notes = @'
           ## 郑州轻工业大学校园网自动登录 v2.3.1
 
           单文件免安装 Windows 程序（`ZzuliAutoLogin.exe`），下载 zip 解压后运行，按引导填写学号与密码即可。
@@ -64,7 +64,7 @@ jobs:
           - 已验收浅/深主题、配置迁移、诊断页面与看门狗注册；真实校园网认证、无线切换、高 DPI 等待实际环境测试
 
           详细说明见仓库 README、CHANGELOG.md 与 TEST-REPORT.md。
-          "@
+          '@
           $notes = ($notes -split "`r?`n" | ForEach-Object { $_.Trim() }) -join "`n"
           $notes | Out-File -FilePath (Join-Path $env:RUNNER_TEMP "notes.md") -Encoding utf8
 
@@ -75,6 +75,10 @@ jobs:
           } catch { $exists = $false }
           if ($exists) {
             gh release upload $tag $env:ZIP_PATH --repo $env:GITHUB_REPOSITORY --clobber
+            if ($LASTEXITCODE -ne 0) { throw "gh release upload failed" }
+            gh release edit $tag --repo $env:GITHUB_REPOSITORY `
+              --title "v2.3.1 · 郑州轻工业大学校园网自动登录" `
+              --notes-file (Join-Path $env:RUNNER_TEMP "notes.md")
           } else {
             gh release create $tag $env:ZIP_PATH --repo $env:GITHUB_REPOSITORY `
               --title "v2.3.1 · 郑州轻工业大学校园网自动登录" `
