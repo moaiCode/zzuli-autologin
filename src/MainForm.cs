@@ -74,6 +74,7 @@ namespace ZzuliApp
         private FlatButton btnDiag;
         private bool lastAutoDiagOnline = false;
         private bool hasAutoDiagOnline = false;
+        private const int AutoDiagMaxAgeSec = 180;
 
         // 当前网络环境快照
         private string curEnvLink = "wired", curEnvIp = "", curEnvPortal = "", curEnvAlias = "", curEnvGw = "", curEnvSsid = "";
@@ -629,7 +630,7 @@ namespace ZzuliApp
             try { pg.BringToFront(); } catch { }
             content.ResumeLayout(false);
             if (!skipAuto && nav == "overview") AutoRefreshPingIfNeeded();
-            if (!skipAuto && nav == "diag" && !diagRunning && diagState == "idle") RunDiagnostics();
+            if (!skipAuto && nav == "diag" && ShouldAutoStartDiagOnEnter()) RunDiagnostics();
             if ((nav == "diag" && diagRunning) || (nav == "overview" && pingBusy)) EnsureAnimTimer();
         }
 
@@ -2041,7 +2042,7 @@ namespace ZzuliApp
             Put(details, W - 238, 2, 108, 36, false);
             UpdateDiagButton();
 
-            int canvasH = diagDetailsExpanded ? 610 : 458;
+            int canvasH = diagDetailsExpanded ? 648 : 494;
             diagCanvas = new DrawBox();
             diagCanvas.Fill = Color.Empty;
             diagCanvas.Border = Color.Empty;
@@ -2116,7 +2117,7 @@ namespace ZzuliApp
             if (!string.IsNullOrEmpty(sub))
                 Ui.Txt(g, sub, Ui.F(Ui.PSmall), mismatch ? Theme.Warn : Theme.Text2, new Rectangle(18, 40, W - 36, 20), Ui.FL);
             if (!diagRunning && lastDiagAtUtc != DateTime.MinValue)
-                Ui.Txt(g, "测试时间：" + FormatDiagTime(lastDiagAtUtc) + " · " + FormatAge(lastDiagAtUtc), Ui.F(Ui.PSmall), Theme.Muted, new Rectangle(18, 66, W - 36, 18), Ui.FL);
+                Ui.Txt(g, "测试时间：" + FormatDiagTime(lastDiagAtUtc), Ui.F(Ui.PSmall), Theme.Muted, new Rectangle(18, 66, W - 36, 18), Ui.FL);
 
             // All eight results fit at the default window size. Details do not compete with data.
             int top = 108, rowH = 39;
@@ -2127,7 +2128,7 @@ namespace ZzuliApp
                 DiagRow d = i < rows.Count ? rows[i] : new DiagRow();
                 DrawDiagRow(g, W, top + 33 + i * rowH, rowH, d, i >= 5);
             }
-            if (!diagDetailsExpanded) return;
+            if (!diagDetailsExpanded) { DrawDiagFooter(g, W, 466); return; }
 
             int envY = 470;
             Ui.Card(g, new Rectangle(0, envY, W, 140));
@@ -2143,6 +2144,20 @@ namespace ZzuliApp
             }
             if (lastDiagAtUtc != DateTime.MinValue)
                 Ui.Txt(g, "测试时：" + diagEnvDesc, Ui.F(Ui.PTiny), mismatch ? Theme.Warn : Theme.Muted, new Rectangle(18, envY + 110, W - 36, 20), Ui.FL);
+            DrawDiagFooter(g, W, 618);
+        }
+
+        private void DrawDiagFooter(Graphics g, int W, int y)
+        {
+            string result;
+            if (diagRunning) result = "正在测试…";
+            else if (diagState == "done" && lastDiagAtUtc != DateTime.MinValue) result = lastDiagSummary;
+            else if (diagState == "cancelled") result = "测试已取消";
+            else if (diagState == "error") result = "诊断未完成";
+            else result = "尚未测试";
+            string age = lastDiagAtUtc == DateTime.MinValue ? "尚未测试" : FormatAge(lastDiagAtUtc);
+            string line = "测试结果：" + result + " · 上次测试：" + age;
+            Ui.Txt(g, line, Ui.F(Ui.PSmall), Theme.Muted, new Rectangle(18, y, W - 36, 20), Ui.FL);
         }
 
         private void DrawDiagRow(Graphics g, int W, int y, int rowH, DiagRow d, bool quality)
@@ -2388,6 +2403,13 @@ namespace ZzuliApp
             return t.ToString("MM-dd HH:mm:ss");
         }
 
+        private bool ShouldAutoStartDiagOnEnter()
+        {
+            if (diagRunning) return false;
+            if (diagRows == null || diagRows.Count < 8 || lastDiagAtUtc == DateTime.MinValue) return true;
+            return (DateTime.UtcNow - lastDiagAtUtc).TotalSeconds >= AutoDiagMaxAgeSec;
+        }
+
         private void TrackAutoDiagOnOnline()
         {
             try
@@ -2397,7 +2419,11 @@ namespace ZzuliApp
                 bool recovered = hasAutoDiagOnline && !lastAutoDiagOnline && nowOnline;
                 lastAutoDiagOnline = nowOnline;
                 hasAutoDiagOnline = true;
-                if (recovered) AutoRefreshPingIfNeeded();
+                if (recovered)
+                {
+                    AutoRefreshPingIfNeeded();
+                    if (!diagRunning) RunDiagnostics();
+                }
             }
             catch { }
         }
