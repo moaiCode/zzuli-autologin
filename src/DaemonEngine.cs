@@ -658,7 +658,7 @@ namespace ZzuliApp
             if (!Alive(myGen)) return;
             // This is an inconclusive probe, not proof of internet access. Avoid an
             // unnecessary re-login storm if the portal still reports an active session.
-            if (sessionOnline && !reachable && !probeHijacked)
+            if (sessionOnline && !reachable && !probeHijacked && !forcedLogin)
             {
                 SetStatus("uncertain", "门户会话在线，外网尚未验证", ip);
                 offlineStreak = 0;
