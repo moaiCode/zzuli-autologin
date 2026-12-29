@@ -1625,8 +1625,11 @@ namespace ZzuliApp
         private bool AccDirty()
         {
             if (!accLoaded) return false;
+            // Clearing the box on focus is a transient state: the saved password is
+            // still in effect until the user types a non-empty replacement.
+            string passDraft = (accPassEditing && string.IsNullOrEmpty(accPass)) ? (cfg.password ?? "") : (accPass ?? "");
             return (accUser ?? "").Trim() != (cfg.username ?? "")
-                || (accPass ?? "") != (cfg.password ?? "")
+                || passDraft != (cfg.password ?? "")
                 || accMode != cfg.netMode
                 || (accMode != "wired" && accSuffix != cfg.accountSuffix);
         }
@@ -1690,18 +1693,24 @@ namespace ZzuliApp
         private void SyncAccPassEditor()
         {
             if (accPassInput == null || accPassInput.IsDisposed) return;
-            bool hasSaved = !string.IsNullOrEmpty(cfg.password);
-            if (!accPassEditing) accPassInput.Value = "";
-            accPassInput.Enabled = accPassEditing;
-            accPassInput.UsePassword = !accShowPass;
-            accPassInput.Placeholder = accPassEditing
-                ? "请输入新密码"
-                : (hasSaved ? "已保存（点击编辑修改）" : "未设置密码，点击编辑");
+            accPassInput.Enabled = true;
+            if (!accPassEditing)
+            {
+                string saved = accPass ?? "";
+                if (accPassInput.Value != saved) accPassInput.Value = saved;
+                accPassInput.UsePassword = true;
+                accPassInput.Placeholder = "";
+            }
+            else
+            {
+                accPassInput.UsePassword = !accShowPass;
+                accPassInput.Placeholder = string.IsNullOrEmpty(accPassInput.Value) ? "请输入新密码" : "";
+            }
             accPassInput.Invalidate();
             if (accPassEye != null && !accPassEye.IsDisposed)
             {
-                accPassEye.Text = accPassEditing ? (accShowPass ? "隐藏" : "显示") : "编辑";
-                accPassEye.Enabled = !accPassEditing || accPassInput.Value.Length > 0;
+                accPassEye.Text = (accPassEditing && accShowPass) ? "隐藏" : "显示";
+                accPassEye.Enabled = accPassEditing;
                 accPassEye.Invalidate();
             }
         }
@@ -1791,34 +1800,50 @@ namespace ZzuliApp
                 accPass = accPassInput.Value;
                 if (string.IsNullOrEmpty(accPass)) accShowPass = false;
                 accPassInput.UsePassword = !accShowPass;
+                accPassInput.Placeholder = string.IsNullOrEmpty(accPass) ? "请输入新密码" : "";
                 accPassInput.Invalidate();
                 if (accPassEye != null && !accPassEye.IsDisposed)
                 {
                     accPassEye.Text = accShowPass ? "隐藏" : "显示";
-                    accPassEye.Enabled = !string.IsNullOrEmpty(accPass);
+                    accPassEye.Enabled = accPassEditing;
                     accPassEye.Invalidate();
                 }
                 accError = "";
                 UpdateAccUi();
             };
-            accPassEye = Btn("编辑", BtnKind.Ghost, Ui.PSmall, delegate { });
-            accPassEye.Click += delegate
+            accPassInput.Box.GotFocus += delegate
             {
-                if (accPassInput == null || accPassInput.IsDisposed) return;
-                if (!accPassEditing)
+                if (accPassEditing) return;
+                // Saved password is shown only as masked dots. Focusing the box clears
+                // the dots so the user can type a fresh password; the saved value stays
+                // intact in cfg until a non-empty edit is saved.
+                accPassEditing = true;
+                accShowPass = false;
+                accPass = "";
+                accPassInput.Value = "";
+                accError = "";
+                SyncAccPassEditor();
+                UpdateAccUi();
+            };
+            accPassInput.Box.LostFocus += delegate
+            {
+                if (!accPassEditing) return;
+                if (string.IsNullOrEmpty(accPassInput.Value))
                 {
-                    // Saved password must never be revealable. Require explicit Edit,
-                    // which clears the field and starts a fresh masked input.
-                    // Keep the saved value as draft until the user types; clear only the input box.
+                    // Left empty: restore the saved password dots and lock Show again.
+                    accPassEditing = false;
                     accShowPass = false;
-                    accPassInput.Value = "";
-                    accPassEditing = true;
+                    accPass = cfg.password ?? "";
                     accError = "";
                     SyncAccPassEditor();
-                    try { accPassInput.Box.Focus(); } catch { }
                     UpdateAccUi();
                     return;
                 }
+            };
+            accPassEye = Btn("显示", BtnKind.Ghost, Ui.PSmall, delegate { });
+            accPassEye.Click += delegate
+            {
+                if (!accPassEditing || accPassInput == null || accPassInput.IsDisposed) return;
                 if (string.IsNullOrEmpty(accPassInput.Value)) return;
                 accShowPass = !accShowPass;
                 accPassInput.UsePassword = !accShowPass;

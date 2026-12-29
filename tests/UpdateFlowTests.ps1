@@ -100,10 +100,10 @@ class Program {
   Compile-Exe $dummyMainSource $mainExe "1.0.0"
   $oldHash = Get-Sha256 $mainExe
   Copy-Item -LiteralPath $UpdaterExe -Destination $installedUpdater -Force
-  Compile-Exe $dummyMainSource (Join-Path $payloadDir "ZzuliAutoLogin.exe") "2.4.0"
+  Compile-Exe $dummyMainSource (Join-Path $payloadDir "ZzuliAutoLogin.exe") $version
   if ($mode -eq "startupfail") {
     Remove-Item -LiteralPath (Join-Path $payloadDir "ZzuliAutoLogin.exe") -Force
-    Compile-Exe $crashMainSource (Join-Path $payloadDir "ZzuliAutoLogin.exe") "2.4.0"
+    Compile-Exe $crashMainSource (Join-Path $payloadDir "ZzuliAutoLogin.exe") $version
   }
   Copy-Item -LiteralPath $UpdaterExe -Destination (Join-Path $payloadDir "ZzuliUpdater.exe") -Force
   $installerPath = Join-Path $stageDir ("ZzuliAutoLogin-v" + $version + "-Setup-x64.exe")

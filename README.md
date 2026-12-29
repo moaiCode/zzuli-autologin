@@ -1,12 +1,12 @@
-# ZzuliAutoLogin v2.4.0 · Windows 安装版
+# ZzuliAutoLogin v2.4.1 · Windows 安装版
 
 郑州轻工业大学校园网自动登录工具。基于既有 C# / WinForms / .NET Framework 4.x 工程，不引入第三方运行时或 NuGet 依赖，保留校徽、门户协议、导航页面、主题、托盘、单实例、配置热加载、自动重连、网络诊断与看门狗。
 
-v2.4.0 起改为标准 Windows 安装程序交付，并内置版本检查与自动更新。
+v2.4.1 使用标准 Windows 安装程序交付，并内置版本检查与自动更新。
 
 ## 安装与升级
 
-- 下载 `ZzuliAutoLogin-v2.4.0-Setup-x64.exe`，双击按中文向导安装；默认安装到当前用户目录 `%LOCALAPPDATA%\Programs\ZzuliAutoLogin`，无需管理员权限。
+- 下载 `ZzuliAutoLogin-v2.4.1-Setup-x64.exe`，双击按中文向导安装；默认安装到当前用户目录 `%LOCALAPPDATA%\Programs\ZzuliAutoLogin`，无需管理员权限。
 - 支持 Windows 10/11 x64；首次安装、覆盖升级、重新安装与通过“设置 → 应用”卸载。
 - 用户数据保留在 `%APPDATA%\ZzuliAutoLogin`，与安装目录分离；升级、重装和卸载默认保留配置、DPAPI 加密凭据、日志及偏好。
 - 安装和卸载会协调退出主程序、清除看门狗计划任务与旧自启项，再写入新的自启路径。
@@ -55,7 +55,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build-installer.ps1
 ## 发布（维护者）
 
 1. 更新 `VERSION` 与 `CHANGELOG.md` 顶部 `# vX.Y.Z` 小节并提交。
-2. 推送与 `VERSION` 一致的正式标签，例如 `v2.4.0`；工作流会运行自测、编译两个 exe、校验版本戳、构建安装包与 `SHA256SUMS.txt`，并创建 Release。
+2. 推送与 `VERSION` 一致的正式标签，例如 `v2.4.1`；工作流会运行自测、编译两个 exe、校验版本戳、构建安装包与 `SHA256SUMS.txt`，并创建 Release。
 3. 若同版本 Release 已存在，工作流会失败而不是覆盖附件；需要修改时请提升版本号并推送新标签。
 
 配置、DPAPI 失败处理与诊断说明：
