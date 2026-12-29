@@ -120,7 +120,7 @@ namespace ZzuliApp
             daemon = engine;
             Theme.Set(ResolveThemeFromCfg(cfg));
 
-            Text = "校园网自动登录";
+            Text = "校园网自动登录 · v" + AppInfo.Version;
             Icon = AppIcons.Main;
             Font = Ui.F(Ui.PBody);
             BackColor = Theme.Bg;
@@ -177,6 +177,7 @@ namespace ZzuliApp
                 if (view == "main" && cfg.HasAccount() && !daemon.IsRunning)
                     daemon.RequestCheck();
                 AutoRefreshPingIfNeeded();
+                CheckForUpdate(false);
                 ThreadPool.QueueUserWorkItem(delegate { try { Thread.Sleep(4000); MemoryTrim.Trim(); } catch { } });
             };
             daemon.StatusChanged += OnDaemonStatusChanged;
@@ -2639,8 +2640,15 @@ namespace ZzuliApp
             });
             Put(bDir, 146, y4 + 46, 128, 34, true);
 
+            // 版本与更新
+            int yu = y4 + h4 + 12;
+            MakeCard(0, yu, W, 66);
+            CardLbl("当前版本 v" + AppInfo.Version, Ui.PSection, FontStyle.Bold, Theme.Text, 18, yu + 14, W - 170, 36, ContentAlignment.MiddleLeft, false);
+            FlatButton bUpdate = Btn("检查更新", BtnKind.Ghost, Ui.PSmall, delegate { CheckForUpdate(true); });
+            Put(bUpdate, W - 138, yu + 15, 120, 36, true);
+
             // 服务管理
-            int y5 = y4 + h4 + 12, h5 = 120;
+            int y5 = yu + 66 + 12, h5 = 120;
             MakeCard(0, y5, W, h5);
             CardLbl("服务管理", Ui.PSection, FontStyle.Bold, Theme.Text, 18, y5 + 14, 300, 24, ContentAlignment.MiddleLeft, false);
             string impact = "停止后台守护和自动重连。" + (cfg.autoStart ? "下次登录 Windows 仍会自启。" : "下次登录 Windows 不会自启。");
@@ -2936,6 +2944,55 @@ namespace ZzuliApp
                 }
             }
             catch { }
+        }
+
+        private int updateCheckRunning;
+        private void CheckForUpdate(bool manual)
+        {
+            if (Interlocked.Exchange(ref updateCheckRunning, 1) != 0) return;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                string latest = null;
+                bool failed = false;
+                try
+                {
+                    using (var client = new System.Net.WebClient())
+                    {
+                        client.Headers[System.Net.HttpRequestHeader.UserAgent] = "ZzuliAutoLogin/" + AppInfo.Version;
+                        client.Headers[System.Net.HttpRequestHeader.Accept] = "application/vnd.github+json";
+                        string json = client.DownloadString("https://api.github.com/repos/moaiCode/zzuli-autologin/releases/latest");
+                        var data = new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<Dictionary<string, object>>(json);
+                        object tag;
+                        Version remote, local;
+                        if (!data.TryGetValue("tag_name", out tag) ||
+                            !Version.TryParse(Convert.ToString(tag).TrimStart('v'), out remote) ||
+                            !Version.TryParse(AppInfo.Version, out local))
+                            throw new FormatException("Invalid release version");
+                        if (remote > local) latest = remote.ToString();
+                    }
+                }
+                catch { failed = true; }
+                finally { Interlocked.Exchange(ref updateCheckRunning, 0); }
+                if (IsDisposed || !IsHandleCreated || closingForQuit) return;
+                try
+                {
+                    BeginInvoke((Action)delegate
+                    {
+                        if (IsDisposed || closingForQuit) return;
+                        if (latest != null)
+                        {
+                            if (!manual && !Visible) { ToastAlways("发现新版本", "v" + latest + "，请在高级设置中检查更新。"); return; }
+                            if (AppDialog.Confirm(this, "发现新版本", "当前版本 v" + AppInfo.Version + "，最新版本 v" + latest + "。是否打开官方下载页面？", "查看更新", false))
+                            {
+                                try { Process.Start("https://github.com/moaiCode/zzuli-autologin/releases/latest"); }
+                                catch { ToastAlways("无法打开下载页面", "请访问 GitHub 仓库 Releases。"); }
+                            }
+                        }
+                        else if (manual) ToastAlways(failed ? "检查更新失败" : "已是最新版本", failed ? "请检查网络连接后重试。" : "当前版本 v" + AppInfo.Version);
+                    });
+                }
+                catch (InvalidOperationException) { }
+            });
         }
 
         private void WriteQuitMarker()
