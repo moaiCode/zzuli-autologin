@@ -1,4 +1,4 @@
-# ZzuliAutoLogin v2.3.2 · Windows 验收修复版
+# ZzuliAutoLogin v2.3.3 · Windows 验收修复版
 
 郑州轻工业大学校园网自动登录工具。基于 2026-12-29 完整交付中的现有 C# / WinForms 工程，保留原有学校标识、门户协议、五页导航、三种主题、托盘、单实例、配置热加载、自动重连与看门狗，不迁移技术栈，不添加第三方运行时或 NuGet 依赖。
 
@@ -36,7 +36,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 ## 目录结构
 
 - `src/`：13 个 C# 核心源文件
-- `VERSION`：版本号单一来源（当前 `2.3.2`），由 `build.ps1` 注入 exe 版本信息
+- `VERSION`：版本号单一来源（当前 `2.3.3`），由 `build.ps1` 注入 exe 版本信息
 - `assets/`：原有应用校徽及预览资源
 - `tests/SmokeTests.cs`：离线配置、诊断及脱敏自测
 - `build.ps1`、`一键编译.cmd`：Windows 编译

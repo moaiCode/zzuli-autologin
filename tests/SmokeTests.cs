@@ -48,8 +48,13 @@ namespace ZzuliApp
                     Require(saved == qdest && System.IO.File.Exists(qdest) &&
                         System.IO.File.ReadAllText(qdest) == "{\"passwordProtected\":\"AAAA\"}", "unreadable config preserved");
                     System.IO.File.WriteAllText(qfile, "changed");
-                    AppConfig.PreserveUnreadable(qfile);
-                    Require(System.IO.File.ReadAllText(qdest) == "{\"passwordProtected\":\"AAAA\"}", "preserved copy not overwritten");
+                    string saved2 = AppConfig.PreserveUnreadable(qfile);
+                    Require(saved2 != qdest && saved2.StartsWith(qdest + ".") && System.IO.File.Exists(saved2) &&
+                        System.IO.File.ReadAllText(qdest) == "{\"passwordProtected\":\"AAAA\"}" &&
+                        System.IO.File.ReadAllText(saved2) == "changed", "each distinct unreadable config preserved");
+                    int countBefore = System.IO.Directory.GetFiles(qdir).Length;
+                    string saved3 = AppConfig.PreserveUnreadable(qfile);
+                    Require(saved3 == saved2 && System.IO.Directory.GetFiles(qdir).Length == countBefore, "duplicate unreadable config not copied again");
                 }
                 finally { try { System.IO.Directory.Delete(qdir, true); } catch { } }
                 c.reconnectBackoffSec = new int[] { -1 };

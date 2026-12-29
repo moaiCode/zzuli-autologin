@@ -125,7 +125,18 @@ namespace ZzuliApp
             {
                 if (!File.Exists(path)) return "";
                 string dest = path + ".unreadable";
-                if (File.Exists(dest)) dest += "." + Guid.NewGuid().ToString("N");
+                if (File.Exists(dest))
+                {
+                    string sig;
+                    using (SHA256 sha = SHA256.Create())
+                    using (FileStream fs = File.OpenRead(path))
+                    {
+                        byte[] hash = sha.ComputeHash(fs);
+                        sig = BitConverter.ToString(hash).Replace("-", "").Substring(0, 12);
+                    }
+                    dest += "." + sig;
+                    if (File.Exists(dest)) return dest;
+                }
                 File.Copy(path, dest, false);
                 return dest;
             }
