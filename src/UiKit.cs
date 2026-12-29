@@ -861,7 +861,7 @@ namespace ZzuliApp
         private int[] xs = new int[0];
         private int[] ws = new int[0];
         private int hoverIdx = -1;
-        private int clickX = -1;
+        private int pressedSegment = -1;
         private bool focus;
         private const int Pad = 3;
 
@@ -916,28 +916,19 @@ namespace ZzuliApp
         protected override void OnMouseLeave(EventArgs e) { hoverIdx = -1; Invalidate(); base.OnMouseLeave(e); }
         protected override void OnMouseDown(MouseEventArgs e)
         {
-            clickX = e.Button == MouseButtons.Left ? e.X : -1;
+            pressedSegment = Enabled && e.Button == MouseButtons.Left ? Hit(e.X) : -1;
             base.OnMouseDown(e);
         }
         protected override void OnMouseUp(MouseEventArgs e)
         {
-            if (e.Button == MouseButtons.Left) clickX = e.X;
+            int pressed = pressedSegment;
+            pressedSegment = -1;
+            if (Enabled && e.Button == MouseButtons.Left && ClientRectangle.Contains(e.Location) && pressed == Hit(e.X)) Select(pressed);
             base.OnMouseUp(e);
         }
         protected override void OnGotFocus(EventArgs e) { focus = true; Invalidate(); base.OnGotFocus(e); }
         protected override void OnLostFocus(EventArgs e) { focus = false; Invalidate(); base.OnLostFocus(e); }
         protected override void OnEnabledChanged(EventArgs e) { Cursor = Enabled ? Cursors.Hand : Cursors.Default; Invalidate(); base.OnEnabledChanged(e); }
-
-        protected override void OnClick(EventArgs e)
-        {
-            if (!Enabled) { base.OnClick(e); return; }
-            // Use the actual click position instead of Cursor.Position so keyboard,
-            // accessibility and programmatic activation never depend on pointer hover.
-            int idx = clickX >= 0 ? Hit(clickX) : SelectedIndex;
-            clickX = -1;
-            Select(idx);
-            base.OnClick(e);
-        }
 
         protected override void OnKeyDown(KeyEventArgs e)
         {
