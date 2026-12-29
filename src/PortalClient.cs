@@ -43,7 +43,12 @@ namespace ZzuliApp
 
         private static void ApplyBind(System.Net.HttpWebRequest req)
         {
-            string bip = BindLocalIp;
+            ApplyBind(req, null);
+        }
+
+        private static void ApplyBind(System.Net.HttpWebRequest req, string bindIp)
+        {
+            string bip = string.IsNullOrEmpty(bindIp) ? BindLocalIp : bindIp;
             if (string.IsNullOrEmpty(bip)) return;
             try
             {
@@ -173,10 +178,15 @@ namespace ZzuliApp
         // homepage/loadConfig handshake on this session.
         private static string GetTextBare(string url, int timeoutMs, string referer)
         {
+            return GetTextBare(url, timeoutMs, referer, null);
+        }
+
+        private static string GetTextBare(string url, int timeoutMs, string referer, string bindIp)
+        {
             try
             {
                 System.Net.HttpWebRequest req = (System.Net.HttpWebRequest)System.Net.WebRequest.Create(url);
-                ApplyBind(req);
+                ApplyBind(req, bindIp);
                 req.Method = "GET";
                 req.Timeout = timeoutMs;
                 req.ReadWriteTimeout = timeoutMs;
@@ -289,7 +299,7 @@ namespace ZzuliApp
             PortalContext ctx = new PortalContext();
             ctx.Ip = localIp;
             ctx.Mac = localMac;
-            string home = GetTextBare(site.Portal + "/", 6000, site.Portal + "/");
+            string home = GetTextBare(site.Portal + "/", 6000, site.Portal + "/", localIp);
             if (!string.IsNullOrEmpty(home))
             {
                 string vlan = Pick(home, "vlanid");
@@ -317,7 +327,7 @@ namespace ZzuliApp
             plain["encrypt"] = "1";
 
             string url = site.Api + "/eportal/portal/page/loadConfig?" + BuildLoginQuery(enc, plain, ctx.Ip);
-            Dictionary<string, object> j = ParseJson(GetTextBare(url, 8000, site.Portal + "/"));
+            Dictionary<string, object> j = ParseJson(GetTextBare(url, 8000, site.Portal + "/", localIp));
             if (j != null && j.ContainsKey("data"))
             {
                 Dictionary<string, object> data = j["data"] as Dictionary<string, object>;
@@ -347,7 +357,7 @@ namespace ZzuliApp
             if (string.IsNullOrEmpty(localIp)) return new LoginResult { Ok = false, Msg = "no local IP" };
             // Warm the portal session on this source IP before authenticating: the Dr.COM
             // gateway rejects a login request that skips the homepage/loadConfig handshake.
-            GetTextBare(site.Portal + "/", 6000, site.Portal + "/");
+            GetTextBare(site.Portal + "/", 6000, site.Portal + "/", localIp);
             PortalContext ctx = LoadContext(cfg, site, localIp, localMac, wired);
             Logger.Log("portal ctx [" + site.Portal + "]: program=" + ctx.ProgramIndex + " page=" + ctx.PageIndex + " method=" + ctx.LoginMethod + " prefix=" + ctx.AccountPrefix + " ip=" + ctx.Ip + " mac=" + ctx.Mac);
 
@@ -406,7 +416,7 @@ namespace ZzuliApp
             // Do not print the full login URL / encrypted debug values: the XOR-by-IP
             // encoding is reversible, so logging them would leak the account password.
             Logger.Log("login request: " + site.Api + "/eportal/portal/login");
-            string body = GetTextBare(url, 10000, site.Portal + "/");
+            string body = GetTextBare(url, 10000, site.Portal + "/", localIp);
             Dictionary<string, object> j = ParseJson(body);
             bool ok = false;
             string msg = "";
@@ -444,7 +454,7 @@ namespace ZzuliApp
             if (string.IsNullOrEmpty(localIp) && string.IsNullOrEmpty(targetIp))
                 return new LogoutResult { Ok = false, Msg = "no local IP" };
             // warm the portal session (cookies) on this source IP first, same as login
-            string home = GetTextBare(site.Portal + "/", 6000, site.Portal + "/");
+            string home = GetTextBare(site.Portal + "/", 6000, site.Portal + "/", localIp);
 
             string lpath = Pick(home, "authlogoutpath");
             if (!string.IsNullOrEmpty(lpath))
@@ -460,7 +470,7 @@ namespace ZzuliApp
                 string sep = lpath.IndexOf('?') >= 0 ? "&" : "?";
                 string url = "http://" + host + ":" + lport + lpath + (string.IsNullOrEmpty(lparam) ? "" : sep + lparam);
                 Logger.Log("logout request (source ip=" + localIp + ", wired=" + wired + ")");
-                string body = GetTextBare(url, 8000, site.Portal + "/");
+                string body = GetTextBare(url, 8000, site.Portal + "/", localIp);
                 string one = (body ?? "").Replace("\r", " ").Replace("\n", " ").Trim();
                 string shown = one.Length > 120 ? one.Substring(0, 120) : one;
                 bool ok = one.IndexOf("Logout succeed", StringComparison.OrdinalIgnoreCase) >= 0
@@ -498,7 +508,7 @@ namespace ZzuliApp
 
             string apiUrl = site.Api + "/eportal/portal/logout?" + BuildLoginQuery(enc, plain, ctx.Ip);
             Logger.Log("logout request: " + site.Api + "/eportal/portal/logout (target ip=" + ctx.Ip + ", wired=" + wired + ")");
-            string apiBody = GetTextBare(apiUrl, 8000, site.Portal + "/");
+            string apiBody = GetTextBare(apiUrl, 8000, site.Portal + "/", localIp);
             Dictionary<string, object> j = ParseJson(apiBody);
             bool ok2 = false;
             string msg = "";

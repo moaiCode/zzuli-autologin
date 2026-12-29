@@ -8,7 +8,7 @@
 |---|---|
 | 编译 | `build.ps1` 通过：`ZzuliAutoLogin.exe`（2.4.0.0 / 2.4.0）与 `ZzuliUpdater.exe`（2.4.0.0 / 2.4.0）零警告，`/warnaserror+`，版本戳核对通过 |
 | 安装包 | `build-installer.ps1` 通过：`dist/ZzuliAutoLogin-v2.4.0-Setup-x64.exe`，FileVersion/ProductVersion 核对为 2.4.0，生成 `dist/SHA256SUMS.txt` |
-| 离线自测 | `test.ps1` 56 项全部通过：DPAPI/配置回退与保留、日志、诊断、语义版本比较、拒绝预发布/草稿/非法标签（含 `vv2.4.0`、`V2.4.0`、`v2.4.0` 本地版本）、Release JSON 解析、HTTP 403/429/404/500 映射、校验和解析、版本元数据校验、本地回环下载/校验失败/截断/错误版本/限流 |
+| 离线自测 | `test.ps1` 63 项全部通过：DPAPI/配置回退与保留、日志、诊断、语义版本比较、拒绝预发布/草稿/非法标签（含 `vv2.4.0`、`V2.4.0`、`v2.4.0` 本地版本）、代理 TUN/虚拟网卡过滤与真实网卡 IPv4 过滤、Release JSON 解析、HTTP 403/429/404/500 映射、校验和解析、版本元数据校验、本地回环下载/校验失败/截断/错误版本/限流 |
 | 更新器集成测试 | `tests/UpdateFlowTests.ps1` 29 项全部通过：锁 PID 读取与清理、成功路径启动新版、安装器退出码失败回滚、新版启动失败回滚、旧主程序重启、result/journal 清理 |
 | 安装器实测 | `tests/InstallerTests.ps1` 8 组场景 118 项全部通过：首次静默安装、运行中覆盖安装（无死锁）、运行中卸载、旧版 2.3.4 升级（强制结束无响应旧进程）、真实旧便携版迁移、卸载后重装、真实更新器+真实 Inno 安装包端到端自动更新、最终卸载清理 |
 | 配置与凭据 | 各安装/升级/迁移/卸载场景前后 `config.json` 内容与 DPAPI 解密结果保持一致；卸载保留 `%APPDATA%\ZzuliAutoLogin` |

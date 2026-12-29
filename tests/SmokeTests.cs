@@ -213,6 +213,13 @@ namespace ZzuliApp
                 Require(!VersionUtil.TryParseReleaseTag("vv2.4.0", out norm), "double-v tag rejected");
                 Require(!VersionUtil.TryParseReleaseTag("V2.4.0", out norm), "uppercase-v tag rejected");
                 Require(!VersionUtil.TryNormalizeStable("v2.4.0", out norm), "v-prefixed local version rejected");
+                Require(NetUtil.IsIgnoredAdapter("Meta Tunnel", System.Net.NetworkInformation.NetworkInterfaceType.Ethernet), "proxy TUN adapter ignored");
+                Require(NetUtil.IsIgnoredAdapter("Wintun Userspace Tunnel", System.Net.NetworkInformation.NetworkInterfaceType.Ethernet), "Wintun adapter ignored");
+                Require(NetUtil.IsIgnoredAdapter("Hyper-V Virtual Ethernet Adapter", System.Net.NetworkInformation.NetworkInterfaceType.Ethernet), "Hyper-V adapter ignored");
+                Require(!NetUtil.IsIgnoredAdapter("Realtek USB GbE Family Controller", System.Net.NetworkInformation.NetworkInterfaceType.Ethernet), "physical wired adapter kept");
+                Require(!NetUtil.IsIgnoredAdapter("Intel(R) Wireless-AC 9560 160MHz", System.Net.NetworkInformation.NetworkInterfaceType.Wireless80211), "physical wireless adapter kept");
+                Require(!NetUtil.IsUsableIPv4(System.Net.IPAddress.Parse("198.18.0.1")), "benchmark/TUN IPv4 ignored");
+                Require(NetUtil.IsUsableIPv4(System.Net.IPAddress.Parse("172.21.1.238")), "campus IPv4 accepted");
                 Require(VersionUtil.IsNewer("2.10.0", "2.9.9") && !VersionUtil.IsNewer("2.4.0", "2.4.0") && !VersionUtil.IsNewer("2.3.9", "2.4.0"), "semantic version comparison");
                 Require(VersionUtil.StampMatches("2.4.0.0", "2.4.0") && VersionUtil.StampMatches("2.4.0", "2.4.0") && !VersionUtil.StampMatches("2.4.1.0", "2.4.0"), "version stamp matching");
 

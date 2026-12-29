@@ -30,13 +30,9 @@ namespace ZzuliApp
                 foreach (NetworkInterface ni in NetworkInterface.GetAllNetworkInterfaces())
                 {
                     string desc = ni.Description ?? "";
-                    string low = desc.ToLower();
-                    // exclude loopback / pseudo / virtual switch / vpn / bluetooth / wi-fi direct virtual
-                    if (ni.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
-                    if (low.Contains("bluetooth")) continue;
-                    if (low.Contains("wi-fi direct") || low.Contains("wifi direct")) continue;
-                    if (low.Contains("hyper-v") || low.Contains("default switch") || low.Contains("virtual")) continue;
-                    if (low.Contains("vpn") || low.Contains("pseudo")) continue;
+                    // exclude loopback / pseudo / virtual switch / vpn / tunnel / proxy TUN / bluetooth / wi-fi direct
+                    if (IsIgnoredAdapter(desc, ni.NetworkInterfaceType)) continue;
+                    string low = desc.ToLowerInvariant();
 
                     bool isWireless = ni.NetworkInterfaceType == NetworkInterfaceType.Wireless80211
                         || low.Contains("wireless") || low.Contains("wi-fi") || low.Contains("wlan") || low.Contains("802.11");
@@ -54,14 +50,40 @@ namespace ZzuliApp
             return result;
         }
 
+        public static bool IsIgnoredAdapter(string description, NetworkInterfaceType type)
+        {
+            if (type == NetworkInterfaceType.Loopback || type == NetworkInterfaceType.Tunnel) return true;
+            string low = (description ?? "").ToLowerInvariant();
+            if (low.Contains("bluetooth")) return true;
+            if (low.Contains("wi-fi direct") || low.Contains("wifi direct")) return true;
+            if (low.Contains("hyper-v") || low.Contains("default switch") || low.Contains("virtual")) return true;
+            if (low.Contains("vpn") || low.Contains("pseudo")) return true;
+            // Proxy TUN adapters (Clash/Mihomo Meta, WireGuard, Tailscale, ZeroTier, OpenVPN TAP, etc.)
+            // are Up with a CGNAT/benchmark IPv4 (e.g. 198.18.0.1), but the campus portal rejects
+            // login requests whose wlan_user_ip/source IP is not this machine's physical campus IP.
+            if (low.Contains("tunnel") || low.Contains("wintun") || low.Contains("wireguard")) return true;
+            if (low.Contains("tailscale") || low.Contains("zerotier") || low.Contains("clash") || low.Contains("mihomo")) return true;
+            if (low.Contains("sing-box") || low.Contains("v2ray") || low.Contains("tap-win") || low.Contains("tap adapter")) return true;
+            return false;
+        }
+
+        internal static bool IsUsableIPv4(IPAddress addr)
+        {
+            if (addr == null || addr.AddressFamily != AddressFamily.InterNetwork) return false;
+            byte[] b = addr.GetAddressBytes();
+            if (b[0] == 0 || b[0] == 127) return false;
+            if (b[0] == 169 && b[1] == 254) return false;
+            if (b[0] == 198 && (b[1] == 18 || b[1] == 19)) return false;
+            return true;
+        }
+
         public static string FindIpv4(NetworkInterface ni)
         {
             foreach (UnicastIPAddressInformation ip in ni.GetIPProperties().UnicastAddresses)
             {
                 if (ip.Address.AddressFamily == AddressFamily.InterNetwork)
                 {
-                    string s = ip.Address.ToString();
-                    if (!s.StartsWith("169.254.")) return s;
+                    if (IsUsableIPv4(ip.Address)) return ip.Address.ToString();
                 }
             }
             return "";
