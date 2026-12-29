@@ -14,7 +14,24 @@ namespace ZzuliApp
     {
         private const string LatestReleaseApi = "https://api.github.com/repos/moaiCode/zzuli-autologin/releases/latest";
         private const string DownloadBase = "https://github.com/moaiCode/zzuli-autologin/releases/download/";
+        private const string ReleasesAtom = "https://github.com/moaiCode/zzuli-autologin/releases.atom";
+        private static readonly string[] ReleaseFeedCandidates = new string[]
+        {
+            ReleasesAtom,
+            "https://gh-proxy.com/" + ReleasesAtom,
+            "https://gh-proxy.org/" + ReleasesAtom
+        };
+        // Domestic GitHub release proxies. Used as fallback transports; SHA256SUMS is
+        // fetched from GitHub directly first so downloads via mirrors are still checked
+        // against the official checksum whenever github.com is reachable.
+        private static readonly string[] AssetDownloadMirrors = new string[]
+        {
+            "https://gh-proxy.com/",
+            "https://gh-proxy.org/",
+            "https://ghproxy.net/"
+        };
         private const int NetworkTimeoutMs = 20000;
+        private const int FeedTimeoutMs = 8000;
         private const int DownloadTimeoutMs = 30000;
         private const long MinFreeSpaceBytes = 100L * 1024 * 1024;
 
@@ -28,7 +45,8 @@ namespace ZzuliApp
         {
             HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
             req.UserAgent = EffectiveUserAgent();
-            req.Accept = "application/vnd.github+json";
+            bool api = url != null && url.IndexOf("api.github.com", StringComparison.OrdinalIgnoreCase) >= 0;
+            req.Accept = api ? "application/vnd.github+json" : "*/*";
             req.Timeout = timeoutMs;
             req.ReadWriteTimeout = timeoutMs;
             req.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
@@ -70,6 +88,41 @@ namespace ZzuliApp
             info.Version = remote;
             info.Tag = tag;
             return info;
+        }
+
+        // Fallback for GitHub API rate limits / blocked api.github.com: parse the public
+        // releases Atom feed (direct or via a domestic mirror), which is not API-rate-limited.
+        internal static UpdateInfo EvaluateLatestAtom(string xml, string currentVersion)
+        {
+            if (string.IsNullOrEmpty(xml)) throw new UpdateException(UpdateErrorKind.InvalidData, "更新服务返回了空数据。");
+            string local;
+            if (!VersionUtil.TryNormalizeStable(currentVersion, out local))
+                throw new UpdateException(UpdateErrorKind.InvalidData, "当前版本号格式无效。");
+            MatchCollection entries = Regex.Matches(xml, @"<entry\b[\s\S]*?</entry>", RegexOptions.IgnoreCase);
+            if (entries.Count == 0) throw new UpdateException(UpdateErrorKind.InvalidData, "更新服务返回的数据无法解析。");
+            foreach (Match entry in entries)
+            {
+                Match link = Regex.Match(entry.Value, @"href\s*=\s*[""'][^""']*/releases/tag/([^""'#?]+)[""']", RegexOptions.IgnoreCase);
+                string tag = "";
+                if (link.Success)
+                {
+                    tag = WebUtility.HtmlDecode(link.Groups[1].Value);
+                    try { tag = Uri.UnescapeDataString(tag); } catch { }
+                }
+                else
+                {
+                    Match title = Regex.Match(entry.Value, @"<title>\s*([^<\s]+)", RegexOptions.IgnoreCase);
+                    if (title.Success) tag = WebUtility.HtmlDecode(title.Groups[1].Value.Trim());
+                }
+                string remote;
+                if (!VersionUtil.TryParseReleaseTag(tag, out remote)) continue;
+                if (!VersionUtil.IsNewer(remote, local)) return null;
+                UpdateInfo info = new UpdateInfo();
+                info.Version = remote;
+                info.Tag = tag;
+                return info;
+            }
+            throw new UpdateException(UpdateErrorKind.InvalidData, "最新发布标签不是正式语义化版本。");
         }
 
         internal static UpdateException ErrorForHttpFailure(int statusCode, string rateRemaining, string context)
@@ -130,38 +183,111 @@ namespace ZzuliApp
 
         public static UpdateInfo Check()
         {
-            HttpWebRequest req = CreateRequest(LatestReleaseApi, NetworkTimeoutMs);
-            string json = ReadAllText(req, "检查更新", 256 * 1024);
-            return EvaluateLatestRelease(json, AppInfo.Version);
+            UpdateException apiError = null;
+            try
+            {
+                // Give the API a shorter timeout so a blocked api.github.com does not stall the fallback.
+                HttpWebRequest req = CreateRequest(LatestReleaseApi, Math.Min(NetworkTimeoutMs, 10000));
+                string json = ReadAllText(req, "检查更新", 256 * 1024);
+                return EvaluateLatestRelease(json, AppInfo.Version);
+            }
+            catch (UpdateException ex) { apiError = ex; }
+
+            UpdateException feedError = null;
+            foreach (string feed in ReleaseFeedCandidates)
+            {
+                try
+                {
+                    HttpWebRequest req = CreateRequest(feed, FeedTimeoutMs);
+                    string xml = ReadAllText(req, "检查更新", 512 * 1024);
+                    return EvaluateLatestAtom(xml, AppInfo.Version);
+                }
+                catch (UpdateException ex) { feedError = ex; }
+            }
+            string detail = feedError != null ? feedError.Message : (apiError != null ? apiError.Message : "");
+            throw new UpdateException(UpdateErrorKind.Network,
+                "检查更新：GitHub API 与国内镜像源均无法访问或返回异常，请检查网络后重试。" + (string.IsNullOrEmpty(detail) ? "" : "（" + detail + "）"),
+                feedError ?? apiError);
         }
 
         public static string Download(string version, Action<int> progress)
         {
-            return DownloadWithRoot(version, DownloadBase, progress);
+            List<string> sumRoots = new List<string>();
+            sumRoots.Add(DownloadBase);
+            List<string> downloadRoots = new List<string>();
+            foreach (string mirror in AssetDownloadMirrors)
+            {
+                string root = JoinRoot(mirror, DownloadBase);
+                downloadRoots.Add(root);
+                sumRoots.Add(root);
+            }
+            downloadRoots.Add(DownloadBase);
+            return DownloadFromRoots(version, sumRoots.ToArray(), downloadRoots.ToArray(), progress);
+        }
+
+        internal static string JoinRoot(string prefix, string downloadBase)
+        {
+            string p = string.IsNullOrEmpty(prefix) ? "" : prefix;
+            if (p.Length > 0 && !p.EndsWith("/", StringComparison.Ordinal)) p += "/";
+            return p + downloadBase;
         }
 
         // Internal for offline tests with a local HTTP server. Production callers use Download().
         internal static string DownloadWithRoot(string version, string downloadBase, Action<int> progress)
+        {
+            string[] roots = new string[] { downloadBase };
+            return DownloadFromRoots(version, roots, roots, progress);
+        }
+
+        internal static string DownloadFromRoots(string version, string[] checksumRoots, string[] downloadRoots, Action<int> progress)
         {
             string normalized;
             if (!VersionUtil.TryNormalizeStable(version, out normalized) || !string.Equals(normalized, version, StringComparison.Ordinal))
                 throw new UpdateException(UpdateErrorKind.InvalidData, "目标版本号格式无效。");
 
             string installerName = "ZzuliAutoLogin-v" + version + "-Setup-x64.exe";
-            string root = downloadBase.EndsWith("/", StringComparison.Ordinal) ? downloadBase : downloadBase + "/";
-            string rootVersion = root + "v" + version + "/";
             string dir = Path.Combine(Path.GetTempPath(), "ZzuliUpdate-" + Guid.NewGuid().ToString("N"));
             try
             {
                 Directory.CreateDirectory(dir);
                 EnsureFreeSpace(dir);
-                string sumText = ReadAllText(CreateRequest(rootVersion + "SHA256SUMS.txt", NetworkTimeoutMs), "读取 SHA256 校验文件", 64 * 1024);
-                string expected = ParseChecksum(sumText, installerName);
+                string expected = null;
+                UpdateException lastSumError = null;
+                foreach (string root in (checksumRoots ?? new string[0]))
+                {
+                    try
+                    {
+                        string r = root.EndsWith("/", StringComparison.Ordinal) ? root : root + "/";
+                        string sumText = ReadAllText(CreateRequest(r + "v" + version + "/SHA256SUMS.txt", NetworkTimeoutMs), "读取 SHA256 校验文件", 64 * 1024);
+                        string parsed = ParseChecksum(sumText, installerName);
+                        if (!string.IsNullOrEmpty(parsed)) { expected = parsed; break; }
+                        lastSumError = new UpdateException(UpdateErrorKind.InvalidData, "SHA256SUMS.txt 中没有该版本安装包的校验值。");
+                    }
+                    catch (UpdateException ex) { lastSumError = ex; }
+                }
                 if (string.IsNullOrEmpty(expected))
-                    throw new UpdateException(UpdateErrorKind.InvalidData, "SHA256SUMS.txt 中没有该版本安装包的校验值。");
+                    throw lastSumError ?? new UpdateException(UpdateErrorKind.InvalidData, "SHA256SUMS.txt 中没有该版本安装包的校验值。");
 
                 string file = Path.Combine(dir, installerName);
-                DownloadFile(rootVersion + installerName, file, progress);
+                UpdateException lastDownloadError = null;
+                bool downloaded = false;
+                foreach (string root in (downloadRoots ?? new string[0]))
+                {
+                    try
+                    {
+                        string r = root.EndsWith("/", StringComparison.Ordinal) ? root : root + "/";
+                        try { if (File.Exists(file)) File.Delete(file); } catch { }
+                        DownloadFile(r + "v" + version + "/" + installerName, file, progress);
+                        downloaded = true;
+                        break;
+                    }
+                    catch (UpdateException ex)
+                    {
+                        lastDownloadError = ex;
+                        if (ex.Kind == UpdateErrorKind.DiskSpace || ex.Kind == UpdateErrorKind.Permission) throw;
+                    }
+                }
+                if (!downloaded) throw lastDownloadError ?? new UpdateException(UpdateErrorKind.Network, "下载更新失败。");
                 string actual = ComputeSha256(file);
                 if (!string.Equals(expected, actual, StringComparison.OrdinalIgnoreCase))
                     throw new UpdateException(UpdateErrorKind.HashMismatch, "安装包 SHA256 校验失败，已拒绝运行。");

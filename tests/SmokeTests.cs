@@ -233,6 +233,15 @@ namespace ZzuliApp
                 UpdateException invalidTag = ExpectUpdateError(delegate { UpdateClient.EvaluateLatestRelease("{\"tag_name\":\"v9.9.9-beta\",\"draft\":false,\"prerelease\":false}", currentVersion); }, "prerelease tag rejected");
                 Require(invalidTag.Kind == UpdateErrorKind.InvalidData, "prerelease tag kind");
 
+                // Atom release feed fallback (no GitHub API rate limit)
+                const string atomXml = "<feed><entry><link rel=\"alternate\" href=\"https://github.com/moaiCode/zzuli-autologin/releases/tag/v9.9.9-beta\"/><title>v9.9.9-beta</title></entry><entry><link rel=\"alternate\" href=\"https://github.com/moaiCode/zzuli-autologin/releases/tag/v9.8.7\"/><title>v9.8.7</title></entry></feed>";
+                UpdateInfo atomFound = UpdateClient.EvaluateLatestAtom(atomXml, currentVersion);
+                Require(atomFound != null && atomFound.Version == "9.8.7" && atomFound.Tag == "v9.8.7", "atom feed fallback detects latest stable");
+                Require(UpdateClient.EvaluateLatestAtom("<feed><entry><link href=\"https://github.com/moaiCode/zzuli-autologin/releases/tag/v0.0.1\"/></entry></feed>", currentVersion) == null, "atom feed ignores older release");
+                UpdateException atomBad = ExpectUpdateError(delegate { UpdateClient.EvaluateLatestAtom("<feed></feed>", currentVersion); }, "empty atom feed rejected");
+                Require(atomBad.Kind == UpdateErrorKind.InvalidData, "empty atom feed kind");
+                Require(UpdateClient.JoinRoot("https://gh-proxy.com/", "https://github.com/moaiCode/zzuli-autologin/releases/download/") == "https://gh-proxy.com/https://github.com/moaiCode/zzuli-autologin/releases/download/", "domestic mirror URL built");
+
                 // HTTP error mapping
                 Require(UpdateClient.ErrorForHttpFailure(403, "0", "检查更新").Kind == UpdateErrorKind.RateLimited, "403 rate limit mapped");
                 Require(UpdateClient.ErrorForHttpFailure(429, null, "检查更新").Kind == UpdateErrorKind.RateLimited, "429 rate limit mapped");
@@ -260,6 +269,16 @@ namespace ZzuliApp
                     string downloaded = UpdateClient.DownloadWithRoot(currentVersion, baseUrl, delegate(int p) { lastPct = p; });
                     Require(File.Exists(downloaded) && new FileInfo(downloaded).Length == selfBytes.Length && lastPct == 100, "loopback download and verification");
                     UpdateClient.CleanupDirectory(Path.GetDirectoryName(downloaded));
+                }
+                // Fallback: failed primary/mirror checksum & download should retry next source
+                using (MiniHttp badServer = new MiniHttp(new Dictionary<string, Reply>()))
+                using (MiniHttp goodServer = new MiniHttp(RoutesFor(currentVersion, selfBytes, selfHash + "  " + installerName + "\r\n")))
+                {
+                    string badBase = "http://127.0.0.1:" + badServer.Port + "/";
+                    string goodBase = "http://127.0.0.1:" + goodServer.Port + "/";
+                    string fallbackFile = UpdateClient.DownloadFromRoots(currentVersion, new string[] { badBase, goodBase }, new string[] { badBase, goodBase }, null);
+                    Require(File.Exists(fallbackFile) && new FileInfo(fallbackFile).Length == selfBytes.Length, "mirror fallback download succeeds");
+                    UpdateClient.CleanupDirectory(Path.GetDirectoryName(fallbackFile));
                 }
                 Dictionary<string, Reply> badHash = RoutesFor(currentVersion, selfBytes, new string('0', 64) + "  " + installerName + "\r\n");
                 using (MiniHttp server = new MiniHttp(badHash))

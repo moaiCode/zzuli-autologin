@@ -81,14 +81,14 @@ namespace ZzuliApp
         private string curEnvKey = "", curEnvDesc = "";
 
         // ---------------- 账号与网络草稿 ----------------
-        private bool accLoaded = false, accShowPass = false;
+        private bool accLoaded = false, accShowPass = false, accPassEditing = false;
         private string accUser = "", accPass = "", accMode = "auto", accSuffix = "@zzulis";
         private string accError = "";
         private UiInput accUserInput, accPassInput;
         private UiSelect accOpSelect;
         private Label accOpLabel, accOpNote, accStatusLabel, accModeNote;
         private SegControl accModeSeg;
-        private FlatButton accSaveBtn, accDiscardBtn;
+        private FlatButton accSaveBtn, accDiscardBtn, accPassEye;
 
         // ---------------- 通知草稿 ----------------
         private string notifyCooldownText = null;
@@ -346,7 +346,7 @@ namespace ZzuliApp
             loginStatus = null;
             btnWizard = null;
             accUserInput = null; accPassInput = null; accOpSelect = null; accModeSeg = null;
-            accOpLabel = null; accOpNote = null; accStatusLabel = null; accSaveBtn = null; accDiscardBtn = null;
+            accOpLabel = null; accOpNote = null; accStatusLabel = null; accSaveBtn = null; accDiscardBtn = null; accPassEye = null;
             notifyCooldownInput = null; notifyCooldownErrLabel = null; notifyTestHint = null;
             for (int i = 0; i < AdvCount; i++) advInputs[i] = null;
             advErrLabel = null; advSaveBtn = null;
@@ -596,7 +596,9 @@ namespace ZzuliApp
             }
             if (nav == "account" && key != "account")
             {
+                if (accPassEditing) accPass = cfg.password ?? "";
                 accShowPass = false;
+                accPassEditing = false;
                 if (accPassInput != null && !accPassInput.IsDisposed) { accPassInput.UsePassword = true; accPassInput.Invalidate(); }
                 DropCachedPage("account");
             }
@@ -1616,6 +1618,8 @@ namespace ZzuliApp
             accSuffix = cfg.accountSuffix ?? "@zzulis";
             accLoaded = true;
             accError = "";
+            accShowPass = false;
+            accPassEditing = false;
         }
 
         private bool AccDirty()
@@ -1673,11 +1677,33 @@ namespace ZzuliApp
             accSuffix = cfg.accountSuffix;
             accLoaded = true;
             accError = "";
+            accPassEditing = false;
+            accShowPass = false;
+            SyncAccPassEditor();
             if (wasRunning) daemon.RequestLogin();
             UpdateAccUi();
             SyncSidebarState();
             ToastAlways("设置已保存", wasRunning ? "已按新设置重新检测网络" : "自动保持连接已暂停，可在概览手动重新认证");
             return true;
+        }
+
+        private void SyncAccPassEditor()
+        {
+            if (accPassInput == null || accPassInput.IsDisposed) return;
+            bool hasSaved = !string.IsNullOrEmpty(cfg.password);
+            if (!accPassEditing) accPassInput.Value = "";
+            accPassInput.Enabled = accPassEditing;
+            accPassInput.UsePassword = !accShowPass;
+            accPassInput.Placeholder = accPassEditing
+                ? "请输入新密码"
+                : (hasSaved ? "已保存（点击编辑修改）" : "未设置密码，点击编辑");
+            accPassInput.Invalidate();
+            if (accPassEye != null && !accPassEye.IsDisposed)
+            {
+                accPassEye.Text = accPassEditing ? (accShowPass ? "隐藏" : "显示") : "编辑";
+                accPassEye.Enabled = !accPassEditing || accPassInput.Value.Length > 0;
+                accPassEye.Invalidate();
+            }
         }
 
         private void UpdateAccUi()
@@ -1738,7 +1764,7 @@ namespace ZzuliApp
         {
             ClearPage();
             accUserInput = null; accPassInput = null; accOpSelect = null; accModeSeg = null;
-            accOpLabel = null; accOpNote = null; accStatusLabel = null; accSaveBtn = null; accDiscardBtn = null;
+            accOpLabel = null; accOpNote = null; accStatusLabel = null; accSaveBtn = null; accDiscardBtn = null; accPassEye = null;
             if (!AccDirty() || !accLoaded) ReloadAccFromCfg();
             int W = PageW();
 
@@ -1757,23 +1783,51 @@ namespace ZzuliApp
 
             CardLbl("密码", Ui.PSmall, FontStyle.Bold, Theme.Text2, 18, y1 + 122, 220, 18, ContentAlignment.MiddleLeft, false);
             accPassInput = new UiInput();
-            accPassInput.Value = accPass;
-            accPassInput.UsePassword = !accShowPass;
+            accPassInput.UsePassword = true;
             Put(accPassInput, 18, y1 + 142, W - 36 - 62, 38, true);
-            accPassInput.Box.TextChanged += delegate { accPass = accPassInput.Value; accError = ""; UpdateAccUi(); };
-            FlatButton eye = Btn(accShowPass ? "隐藏" : "显示", BtnKind.Ghost, Ui.PSmall, delegate { });
-            eye.Click += delegate
+            accPassInput.Box.TextChanged += delegate
             {
-                accShowPass = !accShowPass;
-                if (accPassInput != null && !accPassInput.IsDisposed)
+                if (!accPassEditing) return;
+                accPass = accPassInput.Value;
+                if (string.IsNullOrEmpty(accPass)) accShowPass = false;
+                accPassInput.UsePassword = !accShowPass;
+                accPassInput.Invalidate();
+                if (accPassEye != null && !accPassEye.IsDisposed)
                 {
-                    accPassInput.UsePassword = !accShowPass;
-                    accPassInput.Invalidate();
+                    accPassEye.Text = accShowPass ? "隐藏" : "显示";
+                    accPassEye.Enabled = !string.IsNullOrEmpty(accPass);
+                    accPassEye.Invalidate();
                 }
-                eye.Text = accShowPass ? "隐藏" : "显示";
-                eye.Invalidate();
+                accError = "";
+                UpdateAccUi();
             };
-            Put(eye, W - 18 - 54, y1 + 142, 54, 38, true);
+            accPassEye = Btn("编辑", BtnKind.Ghost, Ui.PSmall, delegate { });
+            accPassEye.Click += delegate
+            {
+                if (accPassInput == null || accPassInput.IsDisposed) return;
+                if (!accPassEditing)
+                {
+                    // Saved password must never be revealable. Require explicit Edit,
+                    // which clears the field and starts a fresh masked input.
+                    // Keep the saved value as draft until the user types; clear only the input box.
+                    accShowPass = false;
+                    accPassInput.Value = "";
+                    accPassEditing = true;
+                    accError = "";
+                    SyncAccPassEditor();
+                    try { accPassInput.Box.Focus(); } catch { }
+                    UpdateAccUi();
+                    return;
+                }
+                if (string.IsNullOrEmpty(accPassInput.Value)) return;
+                accShowPass = !accShowPass;
+                accPassInput.UsePassword = !accShowPass;
+                accPassInput.Invalidate();
+                accPassEye.Text = accShowPass ? "隐藏" : "显示";
+                accPassEye.Invalidate();
+            };
+            Put(accPassEye, W - 18 - 54, y1 + 142, 54, 38, true);
+            SyncAccPassEditor();
 
             accOpLabel = CardLbl("运营商（WiFi 回退时使用）", Ui.PSmall, FontStyle.Bold, Theme.Text2, 18, y1 + 194, 300, 18, ContentAlignment.MiddleLeft, false);
             accOpSelect = new UiSelect();
