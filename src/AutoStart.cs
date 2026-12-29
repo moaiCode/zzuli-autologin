@@ -29,6 +29,8 @@ namespace ZzuliApp
                 lock (policyGate)
                 {
                     if (File.Exists(Paths.QuitMarkerPath)) return;
+                    if (UpdateLock.IsActive(Paths.UpdateLockPath)) return;
+                    UpdateLock.CleanupStale(Paths.UpdateLockPath);
                     AppConfig c = AppConfig.LoadStrict();
                     ok = c != null && c.HasAccount() && c.autoStart ? Register(c.keepAlive) : Unregister();
                 }

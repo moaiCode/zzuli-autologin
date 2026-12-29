@@ -15,51 +15,75 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Resolve and validate version
+      - name: Resolve and validate version and tag
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           $version = (Get-Content -Raw -LiteralPath VERSION).Trim()
-          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid VERSION: '$version'" }
+          if ($version -notmatch '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$') {
+            throw "Invalid VERSION: '$version' (expected x.y.z)"
+          }
           $tag = $env:GITHUB_REF_NAME
-          if ($tag -notmatch '^v\d+\.\d+\.\d+$') { throw "Release tag must look like vX.Y.Z, got '$tag'" }
-          if ($tag -cne "v$version") { throw "Tag '$tag' does not match VERSION 'v$version'" }
+          if ($tag -cnotmatch '^v\d+\.\d+\.\d+$') {
+            throw "Release tag must look like vX.Y.Z (lowercase v), got '$tag'"
+          }
+          if ($tag -cne "v$version") {
+            throw "Tag '$tag' does not match VERSION 'v$version'"
+          }
           "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           Write-Host "Release tag $tag matches VERSION $version"
 
-      - name: Offline smoke tests
+      - name: Run tests
         shell: pwsh
-        run: pwsh -NoProfile -File ./test.ps1
+        run: |
+          pwsh -NoProfile -File ./test.ps1
+          if ($LASTEXITCODE -ne 0) { throw "test.ps1 failed (exit code $LASTEXITCODE)" }
 
-      - name: Build single-file exe
+      - name: Build executables
         shell: pwsh
-        run: pwsh -NoProfile -File ./build.ps1
+        run: |
+          pwsh -NoProfile -File ./build.ps1
+          if ($LASTEXITCODE -ne 0) { throw "build.ps1 failed (exit code $LASTEXITCODE)" }
 
-      - name: Verify embedded version
+      - name: Verify embedded executable versions
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $expected = "${env:VERSION}.0"
-          $vi = (Get-Item -LiteralPath "ZzuliAutoLogin.exe").VersionInfo
-          if ($vi.FileVersion -ne $expected) { throw "Embedded file version '$($vi.FileVersion)' does not match '$expected'" }
-          if ($vi.ProductVersion -notlike "$($env:VERSION)*") { throw "Embedded product version '$($vi.ProductVersion)' does not match '$($env:VERSION)'" }
-          Write-Host "Embedded version OK: $($vi.FileVersion) / $($vi.ProductVersion)"
+          $expected = "$($env:VERSION).0"
+          foreach ($name in @("ZzuliAutoLogin.exe", "ZzuliUpdater.exe")) {
+            $vi = (Get-Item -LiteralPath $name).VersionInfo
+            $fv = "$($vi.FileVersion)".Trim()
+            $pv = "$($vi.ProductVersion)".Trim()
+            if ($fv -ne $expected) { throw "$name FileVersion '$fv' does not match '$expected'" }
+            if ($pv -notmatch ('^' + [regex]::Escape($env:VERSION) + '(\.0)?$')) {
+              throw "$name ProductVersion '$pv' does not match '$($env:VERSION)'"
+            }
+            Write-Host "$name version OK: $fv / $pv"
+          }
 
-      - name: Package zip (exe + README)
+      - name: Build installer and checksum
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $dist = Join-Path $env:RUNNER_TEMP "dist"
-          New-Item -ItemType Directory -Force -Path $dist | Out-Null
-          Copy-Item -LiteralPath "ZzuliAutoLogin.exe" -Destination $dist
-          Copy-Item -LiteralPath "README.md" -Destination $dist
-          $zipName = "zzuli-autologin-v$($env:VERSION).zip"
-          $zip = Join-Path $env:RUNNER_TEMP $zipName
-          if (Test-Path $zip) { Remove-Item -LiteralPath $zip -Force }
-          Compress-Archive -Path (Join-Path $dist "*") -DestinationPath $zip
-          "ZIP_PATH=$zip" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          Get-Item $zip | Format-List Name,Length
+          choco install innosetup -y --no-progress
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup installation failed (exit code $LASTEXITCODE)" }
+          pwsh -NoProfile -File ./build-installer.ps1
+          if ($LASTEXITCODE -ne 0) { throw "build-installer.ps1 failed (exit code $LASTEXITCODE)" }
+          $setupName = "ZzuliAutoLogin-v$($env:VERSION)-Setup-x64.exe"
+          $setup = Join-Path $PWD "dist/$setupName"
+          $sums = Join-Path $PWD "dist/SHA256SUMS.txt"
+          if (-not (Test-Path -LiteralPath $setup)) { throw "Installer missing: $setup" }
+          if (-not (Test-Path -LiteralPath $sums)) { throw "Checksum file missing: $sums" }
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $setup).Hash
+          $sumText = (Get-Content -Raw -LiteralPath $sums).Trim()
+          if ($sumText -notmatch ('^' + [regex]::Escape($hash) + '\s+\*?' + [regex]::Escape($setupName) + '$')) {
+            throw "SHA256SUMS.txt does not match built installer"
+          }
+          "SETUP_PATH=$setup" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "SUM_PATH=$sums" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "EXPECTED_ASSET=$setupName" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Installer verified: $setupName ($hash)"
 
       - name: Extract release notes from CHANGELOG
         shell: pwsh
@@ -81,6 +105,21 @@ jobs:
           "NOTES_PATH=$notesPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           Write-Host $notes
 
+      - name: Refuse existing release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $false
+          $tag = $env:RELEASE_TAG
+          & gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
+          $viewExit = $LASTEXITCODE
+          if ($viewExit -eq 0) {
+            throw "Release $tag already exists; refusing to overwrite an immutable release. Bump VERSION and push a new tag."
+          }
+          Write-Host "No existing release for $tag (gh exit code $viewExit); proceeding."
+
       - name: Publish immutable GitHub Release
         shell: pwsh
         env:
@@ -89,16 +128,10 @@ jobs:
           $ErrorActionPreference = "Stop"
           $PSNativeCommandUseErrorActionPreference = $false
           $tag = $env:RELEASE_TAG
-          $zip = $env:ZIP_PATH
+          $setup = $env:SETUP_PATH
           $notesPath = $env:NOTES_PATH
 
-          & gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
-          $viewExit = $LASTEXITCODE
-          if ($viewExit -eq 0) {
-            throw "Release $tag already exists; refusing to overwrite an immutable release. Bump VERSION and push a new tag."
-          }
-
-          & gh release create $tag $zip --repo $env:GITHUB_REPOSITORY `
+          & gh release create $tag $setup $env:SUM_PATH --repo $env:GITHUB_REPOSITORY `
             --title "$tag · 郑州轻工业大学校园网自动登录" `
             --notes-file $notesPath `
             --verify-tag `
@@ -108,9 +141,18 @@ jobs:
           $json = & gh release view $tag --repo $env:GITHUB_REPOSITORY --json tagName,url,isDraft,isPrerelease,assets 2>&1
           if ($LASTEXITCODE -ne 0) { throw "gh release verification failed (exit code $LASTEXITCODE): $($json -join ' ')" }
           $release = ($json -join "`n") | ConvertFrom-Json
-          $expectedAsset = Split-Path -Leaf $zip
-          $asset = @($release.assets | Where-Object { $_.name -eq $expectedAsset })
-          if ($asset.Count -ne 1) { throw "Release asset verification failed: $expectedAsset missing" }
-          if ($release.isDraft -or $release.isPrerelease) { throw "Release $tag is unexpectedly draft/prerelease" }
+          if ($release.isDraft) { throw "Release $tag is unexpectedly a draft" }
+          if ($release.isPrerelease) { throw "Release $tag is unexpectedly a prerelease" }
+          if ($release.tagName -cne $tag) { throw "Release tag mismatch: expected $tag, got $($release.tagName)" }
+          $expectedAsset = $env:EXPECTED_ASSET
+          $assets = @($release.assets)
+          if ($assets.Count -ne 2) {
+            throw "Expected exactly 2 release assets ($expectedAsset, SHA256SUMS.txt), got $($assets.Count)"
+          }
+          $setupAsset = @($assets | Where-Object { $_.name -eq $expectedAsset })
+          $sumAsset = @($assets | Where-Object { $_.name -eq "SHA256SUMS.txt" })
+          if ($setupAsset.Count -ne 1) { throw "Release asset verification failed: $expectedAsset missing or duplicated" }
+          if ($sumAsset.Count -ne 1) { throw "Release asset verification failed: SHA256SUMS.txt missing or duplicated" }
+          if ($setupAsset[0].size -le 0 -or $sumAsset[0].size -le 0) { throw "Release asset is empty" }
           Write-Host "Published immutable release: $($release.url)"
-          Write-Host "Asset verified: $expectedAsset ($($asset[0].size) bytes)"
+          Write-Host "Asset verified: $expectedAsset ($($setupAsset[0].size) bytes); SHA256SUMS.txt ($($sumAsset[0].size) bytes)"

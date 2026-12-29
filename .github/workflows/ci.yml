@@ -1,0 +1,95 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - "**"
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve and validate version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = (Get-Content -Raw -LiteralPath VERSION).Trim()
+          if ($version -notmatch '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$') {
+            throw "Invalid VERSION: '$version' (expected x.y.z)"
+          }
+          if ($env:GITHUB_REF_TYPE -eq "tag") {
+            $tag = $env:GITHUB_REF_NAME
+            if ($tag -cne "v$version") {
+              throw "Tag '$tag' does not match VERSION 'v$version'"
+            }
+          }
+          "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "VERSION=$version; ref=$env:GITHUB_REF"
+
+      - name: Run tests
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File ./test.ps1
+          if ($LASTEXITCODE -ne 0) { throw "test.ps1 failed (exit code $LASTEXITCODE)" }
+
+      - name: Build main and updater executables
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File ./build.ps1
+          if ($LASTEXITCODE -ne 0) { throw "build.ps1 failed (exit code $LASTEXITCODE)" }
+
+      - name: Verify executable versions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $expected = "$($env:VERSION).0"
+          foreach ($name in @("ZzuliAutoLogin.exe", "ZzuliUpdater.exe")) {
+            $vi = (Get-Item -LiteralPath $name).VersionInfo
+            $fv = "$($vi.FileVersion)".Trim()
+            $pv = "$($vi.ProductVersion)".Trim()
+            if ($fv -ne $expected) { throw "$name FileVersion '$fv' does not match '$expected'" }
+            if ($pv -notmatch ('^' + [regex]::Escape($env:VERSION) + '(\.0)?$')) {
+              throw "$name ProductVersion '$pv' does not match '$($env:VERSION)'"
+            }
+            Write-Host "$name version OK: $fv / $pv"
+          }
+
+      - name: Build installer and checksum
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          choco install innosetup -y --no-progress
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup installation failed (exit code $LASTEXITCODE)" }
+          pwsh -NoProfile -File ./build-installer.ps1
+          if ($LASTEXITCODE -ne 0) { throw "build-installer.ps1 failed (exit code $LASTEXITCODE)" }
+          $setupName = "ZzuliAutoLogin-v$($env:VERSION)-Setup-x64.exe"
+          $setup = Join-Path $PWD "dist/$setupName"
+          $sums = Join-Path $PWD "dist/SHA256SUMS.txt"
+          if (-not (Test-Path -LiteralPath $setup)) { throw "Installer missing: $setup" }
+          if (-not (Test-Path -LiteralPath $sums)) { throw "Checksum file missing: $sums" }
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $setup).Hash
+          $sumText = (Get-Content -Raw -LiteralPath $sums).Trim()
+          if ($sumText -notmatch ('^' + [regex]::Escape($hash) + '\s+\*?' + [regex]::Escape($setupName) + '$')) {
+            throw "SHA256SUMS.txt does not match built installer"
+          }
+          Write-Host "Installer verified: $setupName ($hash)"
+
+      - name: Upload CI artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ZzuliAutoLogin-v${{ env.VERSION }}-ci
+          if-no-files-found: error
+          path: |
+            dist/ZzuliAutoLogin-v${{ env.VERSION }}-Setup-x64.exe
+            dist/SHA256SUMS.txt
+            ZzuliAutoLogin.exe
+            ZzuliUpdater.exe
