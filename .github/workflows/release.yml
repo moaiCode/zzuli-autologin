@@ -15,6 +15,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Offline smoke tests
+        shell: pwsh
+        run: pwsh -NoProfile -File ./test.ps1
+
       - name: Build single-file exe
         shell: pwsh
         run: pwsh -NoProfile -File ./build.ps1
@@ -37,22 +41,24 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = "v2.1.0"
+          $tag = "v2.3.0"
           $notes = @"
-          ## 郑州轻工业大学校园网自动登录 v2.1.0
+          ## 郑州轻工业大学校园网自动登录 v2.3.0
 
           单文件免安装 Windows 程序（`ZzuliAutoLogin.exe`），下载 zip 解压后运行，按引导填写学号与密码即可。
 
-          ### 主要功能
-          - **有线 / WiFi 双链路**：自动模式优先有线（10.30.1.19），拔掉网线先等 12 秒防闪断，未恢复再回退 WiFi（zzuli-student / 10.168.6.10）
-          - **掉线 / 被顶号自愈**：外网探针判定在线；门户返回 512（账号仍在其他终端在线）时尝试注销旧会话并降频等待，释放后自动接管
-          - **夜间禁网时段**：降频重试不刷屏，时段恢复后自动重连
-          - **开机自启 + 看门狗**：主程序被结束 / 崩溃 / 卡死时自动拉起
-          - **图形界面**：登录向导、概览、账号与网络、通知、网络诊断、高级设置；浅色 / 深色 / 跟随系统主题
-          - **状态变化通知**：登录成功、掉线、被挤下线、账号在其他终端在线等，仅在状态变化时弹出
-          - **网络诊断**：网关 / 门户 / 会话 / DNS / 外网 / 丢包抖动 / 上下行测速 8 项实测
+          ### v2.3 主要改动
+          - **界面精简**：概览移除重复状态徽章，诊断八项集中展示并折叠网络详情，高级设置底部操作区固定，深色主题对比度优化
+          - **密码保护**：配置密码迁移为 Windows DPAPI（CurrentUser）密文，不再写出明文密码字段
+          - **连接更稳**：守护循环与手动操作串行化，配置快照校验与原子写入，门户会话在线但外网未验证时显示“待验证”
+          - **诊断与自启**：诊断结果快照与历史标记，读取实际关联 SSID，计划任务注册失败明确回报
+          - **修复**：分段选择控件不再依赖鼠标悬停位置；构建脚本支持覆盖旧 exe 并从仓库 base64 还原校徽图标
 
-          详细说明见仓库 README。
+          ### 验证
+          - Windows 下 `test.ps1` 离线自测 8 项通过，`build.ps1` 单文件编译通过
+          - 已验收浅/深主题、配置迁移、诊断页面与看门狗注册；真实校园网认证、无线切换、高 DPI 等待实际环境测试
+
+          详细说明见仓库 README、CHANGELOG.md 与 TEST-REPORT.md。
           "@
           $notes = ($notes -split "`r?`n" | ForEach-Object { $_.Trim() }) -join "`n"
           $notes | Out-File -FilePath (Join-Path $env:RUNNER_TEMP "notes.md") -Encoding utf8
@@ -63,7 +69,7 @@ jobs:
             gh release upload $tag $env:ZIP_PATH --repo $env:GITHUB_REPOSITORY --clobber
           } else {
             gh release create $tag $env:ZIP_PATH --repo $env:GITHUB_REPOSITORY `
-              --title "v2.1.0 · 郑州轻工业大学校园网自动登录" `
+              --title "v2.3.0 · 郑州轻工业大学校园网自动登录" `
               --notes-file (Join-Path $env:RUNNER_TEMP "notes.md") `
               --latest
           }

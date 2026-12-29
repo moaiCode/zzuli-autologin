@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Drawing;
 using System.IO;
 using System.Reflection;
@@ -51,7 +51,8 @@ namespace ZzuliApp
             switch (state)
             {
                 case "online": return _online ?? _main;
-                case "busy": return _busy ?? _main;
+                case "busy":
+                case "uncertain": return _busy ?? _main;
                 case "offline": return _offline ?? _main;
                 default: return _main;
             }

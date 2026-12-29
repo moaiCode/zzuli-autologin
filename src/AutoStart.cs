@@ -1,5 +1,9 @@
-using System;
+﻿using System;
 using System.Diagnostics;
+using System.IO;
+using System.Threading;
+using System.Reflection;
+using System.Runtime.InteropServices;
 using Microsoft.Win32;
 
 namespace ZzuliApp
@@ -14,6 +18,24 @@ namespace ZzuliApp
         private const string ValueName = "ZzuliAutoLogin";
         private const string TaskName = "ZzuliAutoLoginWatchdog";
 
+        private static readonly object policyGate = new object();
+        // Re-read current preferences within the serialized operation, so a delayed task
+        // never overwrites a newer setting. No schtasks wait on the settings UI thread.
+        public static void QueueApply(Action<bool> completed)
+        {
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                bool ok = false;
+                lock (policyGate)
+                {
+                    if (File.Exists(Paths.QuitMarkerPath)) return;
+                    AppConfig c = AppConfig.LoadStrict();
+                    ok = c != null && c.HasAccount() && c.autoStart ? Register(c.keepAlive) : Unregister();
+                }
+                if (completed != null) { try { completed(ok); } catch { } }
+            });
+        }
+
         public static bool IsRegistered()
         {
             try
@@ -27,54 +49,88 @@ namespace ZzuliApp
             catch { return false; }
         }
 
-        public static void Register()
+        public static bool Register() { return Register(true); }
+
+        // The persisted preference is distinct from whether Windows accepted registration.
+        public static bool Register(bool withWatchdog)
         {
-            Register(true);
+            bool ok = false;
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.CreateSubKey(RunKey))
+                {
+                    if (k != null)
+                    {
+                        string value = "\"" + CurrentExe() + "\"";
+                        k.SetValue(ValueName, value);
+                        ok = string.Equals(k.GetValue(ValueName) as string, value, StringComparison.Ordinal);
+                    }
+                }
+            }
+            catch (Exception ex) { Logger.Log("autostart registration failed: " + ex.GetType().Name); }
+            bool taskOk = withWatchdog ? EnsureWatchdogTask() : RemoveWatchdogTask();
+            return ok && taskOk;
         }
 
-        // keepAlive=false：只注册开机自启（Run 项），同时移除看门狗计划任务，
-        // 这样用户关闭/退出软件后不会再有服务被拉起。
-        public static void Register(bool withWatchdog)
+        public static bool Unregister()
         {
+            bool ok = true;
             try
             {
                 using (RegistryKey k = Registry.CurrentUser.OpenSubKey(RunKey, true))
                 {
-                    if (k != null) k.SetValue(ValueName, "\"" + CurrentExe() + "\"");
+                    if (k != null) { k.DeleteValue(ValueName, false); ok = k.GetValue(ValueName) == null; }
                 }
             }
-            catch { }
-            if (withWatchdog) EnsureWatchdogTask(); else RemoveWatchdogTask();
+            catch (Exception ex) { ok = false; Logger.Log("autostart removal failed: " + ex.GetType().Name); }
+            return RemoveWatchdogTask() && ok;
         }
 
-        public static void Unregister()
-        {
-            try
-            {
-                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(RunKey, true))
-                {
-                    if (k != null) k.DeleteValue(ValueName, false);
-                }
-            }
-            catch { }
-            RemoveWatchdogTask();
-        }
-
-        // Registered again on every launch so a moved exe path or a deleted task self-heals.
-        public static void EnsureWatchdogTask()
+        public static bool EnsureWatchdogTask()
         {
             string exe = CurrentExe();
-            if (string.IsNullOrEmpty(exe)) return;
-            string tr = "/Create /F /SC MINUTE /MO 3 /TN \"" + TaskName + "\" /TR \"\\\"" + exe + "\\\" --watchdog\"";
-            RunSchtasks(tr);
+            if (string.IsNullOrEmpty(exe)) return false;
+            string tr = "/Create /F /SC MINUTE /MO 3 /TN \"" + TaskName + "\" /TR \"" + "\\\"" + exe + "\\\" --watchdog\"";
+            return RunSchtasks(tr) == 0;
         }
 
-        public static void RemoveWatchdogTask()
+        public static bool RemoveWatchdogTask()
         {
-            RunSchtasks("/Delete /F /TN \"" + TaskName + "\"");
+            lock (policyGate) { return RemoveWatchdogTaskLocked(); }
         }
 
-        private static void RunSchtasks(string args)
+        private static bool RemoveWatchdogTaskLocked()
+        {
+            int result = RunSchtasks("/Delete /F /TN \"" + TaskName + "\"");
+            if (result == 0) return true;
+            // A nonzero schtasks exit code does not distinguish missing from access denied.
+            // Ask Task Scheduler COM directly; only confirmed not-found is a success.
+            object service = null, folder = null, task = null;
+            try
+            {
+                Type t = Type.GetTypeFromProgID("Schedule.Service");
+                if (t == null) return false;
+                service = Activator.CreateInstance(t);
+                t.InvokeMember("Connect", BindingFlags.InvokeMethod, null, service, new object[0]);
+                folder = t.InvokeMember("GetFolder", BindingFlags.InvokeMethod, null, service, new object[] { "\\" });
+                task = folder.GetType().InvokeMember("GetTask", BindingFlags.InvokeMethod, null, folder, new object[] { TaskName });
+                return false;
+            }
+            catch (Exception ex)
+            {
+                Exception inner = ex;
+                while (inner.InnerException != null) inner = inner.InnerException;
+                COMException com = inner as COMException;
+                return com != null && com.ErrorCode == unchecked((int)0x80070002);
+            }
+            finally
+            {
+                foreach (object obj in new object[] { task, folder, service })
+                    if (obj != null && Marshal.IsComObject(obj)) { try { Marshal.ReleaseComObject(obj); } catch { } }
+            }
+        }
+
+        private static int RunSchtasks(string args)
         {
             try
             {
@@ -82,14 +138,21 @@ namespace ZzuliApp
                 {
                     CreateNoWindow = true,
                     UseShellExecute = false,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
                     WindowStyle = ProcessWindowStyle.Hidden
                 };
-                Process p = Process.Start(psi);
-                p.WaitForExit(8000);
+                using (Process p = Process.Start(psi))
+                {
+                    if (!p.WaitForExit(8000))
+                    {
+                        try { p.Kill(); } catch { }
+                        Logger.Log("scheduled task operation timed out");
+                        return -1;
+                    }
+                    if (p.ExitCode != 0) Logger.Log("scheduled task operation exit code=" + p.ExitCode);
+                    return p.ExitCode;
+                }
             }
-            catch { }
+            catch (Exception ex) { Logger.Log("scheduled task operation failed: " + ex.GetType().Name); return -1; }
         }
 
         private static string CurrentExe()

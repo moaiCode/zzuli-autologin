@@ -1,17 +1,49 @@
-using System;
+﻿using System;
 using System.IO;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using System.Web.Script.Serialization;
 
 namespace ZzuliApp
 {
     public static class Logger
     {
+        private static readonly object logGate = new object();
+        private static string[] secrets = new string[0];
+        public static void SetSecrets(string account, string password)
+        {
+            lock (logGate)
+            {
+                // Remember recent secrets for in-flight responses; never write them to disk.
+                List<string> all = new List<string>(secrets);
+                foreach (string value in new string[] { account, password })
+                    if (!string.IsNullOrEmpty(value) && !all.Contains(value)) all.Add(value);
+                if (all.Count > 12) all.RemoveRange(0, all.Count - 12);
+                all.Sort(delegate(string a, string b) { return b.Length.CompareTo(a.Length); });
+                secrets = all.ToArray();
+            }
+        }
+
+        public static string Redact(string value)
+        {
+            string result = value ?? "";
+            lock (logGate)
+                foreach (string secret in secrets)
+                {
+                    if (secret.Length == 0) continue;
+                    result = result.Replace(secret, "[redacted]");
+                    string escaped = Uri.EscapeDataString(secret);
+                    if (escaped != secret) result = result.Replace(escaped, "[redacted]");
+                }
+            return result;
+        }
+
         public static void Log(string msg)
         {
             try
             {
                 Directory.CreateDirectory(Paths.AppDir);
-                string line = "[" + DateTime.Now.ToString("yyyy/MM/dd HH:mm:ss") + "] " + msg;
+                string line = "[" + DateTime.Now.ToString("yyyy/MM/dd HH:mm:ss") + "] " + Redact(msg);
                 try
                 {
                     if (File.Exists(Paths.LogPath) && new FileInfo(Paths.LogPath).Length > 200 * 1024)
@@ -39,8 +71,31 @@ namespace ZzuliApp
         public long heartbeat = 0; // unix epoch seconds
         public long pid = 0;
         public string startedAt = "";
+        // 守护/自动保持连接是否正在运行（与真实联网 state 分离）
+        public bool daemonRunning = false;
+
+        public AppStatus Clone()
+        {
+            AppStatus c = new AppStatus();
+            c.state = state;
+            c.detail = detail;
+            c.ip = ip;
+            c.link = link;
+            c.updatedAt = updatedAt;
+            c.heartbeat = heartbeat;
+            c.pid = pid;
+            c.startedAt = startedAt;
+            c.daemonRunning = daemonRunning;
+            return c;
+        }
 
         public static AppStatus Load()
+        {
+            return LoadFromDisk();
+        }
+
+        // Reads status.json from disk (used by the watchdog process and as the cold-start fallback).
+        public static AppStatus LoadFromDisk()
         {
             AppStatus s = new AppStatus();
             try
@@ -58,11 +113,76 @@ namespace ZzuliApp
 
         public void Save()
         {
+            StatusStore.Publish(this);
+        }
+    }
+
+    // In-process single source of truth for status.json.
+    // The daemon (writer), heartbeat and the UI (reader) all live in the same process, so the UI
+    // does not need to re-read and re-parse the file every 2 seconds; the watchdog runs in a
+    // separate process and still reads status.json from disk.
+    public static class StatusStore
+    {
+        private static readonly object gate = new object();
+        private static readonly JavaScriptSerializer ser = new JavaScriptSerializer();
+        private static AppStatus latest;
+        private static bool loaded;
+
+        public static void Publish(AppStatus s)
+        {
+            if (s == null) return;
+            lock (gate)
+            {
+                latest = s.Clone();
+                loaded = true;
+                WriteFile(latest);
+            }
+        }
+
+        public static AppStatus Peek()
+        {
+            lock (gate)
+            {
+                if (!loaded)
+                {
+                    latest = AppStatus.LoadFromDisk();
+                    loaded = true;
+                }
+                return latest == null ? new AppStatus() : latest.Clone();
+            }
+        }
+
+        // Update only the heartbeat/liveness fields and persist (no re-read/deserialize of the file).
+        public static void Beat(long now, long pid)
+        {
+            lock (gate)
+            {
+                if (!loaded || latest == null)
+                {
+                    latest = AppStatus.LoadFromDisk();
+                    loaded = true;
+                }
+                if (latest.heartbeat == now) return;
+                latest.heartbeat = now;
+                latest.pid = pid;
+                if (string.IsNullOrEmpty(latest.startedAt)) latest.startedAt = DateTime.Now.ToString("yyyy/MM/dd HH:mm:ss");
+                WriteFile(latest);
+            }
+        }
+
+        private static void WriteFile(AppStatus s)
+        {
             try
             {
                 Directory.CreateDirectory(Paths.AppDir);
-                JavaScriptSerializer ser = new JavaScriptSerializer();
-                File.WriteAllText(Paths.StatusPath, ser.Serialize(this), System.Text.Encoding.UTF8);
+                string tmp = Paths.StatusPath + ".tmp";
+                try
+                {
+                    File.WriteAllText(tmp, ser.Serialize(s), System.Text.Encoding.UTF8);
+                    if (File.Exists(Paths.StatusPath)) File.Replace(tmp, Paths.StatusPath, null, true);
+                    else File.Move(tmp, Paths.StatusPath);
+                }
+                finally { try { if (File.Exists(tmp)) File.Delete(tmp); } catch { } }
             }
             catch { }
         }
@@ -85,13 +205,33 @@ namespace ZzuliApp
             long now = NowEpoch();
             if (!force && now - lastBeat < 10) return;
             lastBeat = now;
+            try { StatusStore.Beat(now, System.Diagnostics.Process.GetCurrentProcess().Id); }
+            catch { }
+        }
+    }
+
+    // Give pages back to the OS when the window is sitting in the tray.
+    // SetProcessWorkingSetSize(-1,-1) only trims the resident set (pages are still in the pagefile,
+    // re-faulted on demand); the managed heap stays intact so there is no re-JIT or re-init cost.
+    public static class MemoryTrim
+    {
+        [DllImport("kernel32.dll")]
+        private static extern bool SetProcessWorkingSetSize(IntPtr hProcess, IntPtr min, IntPtr max);
+
+        private static long lastTrimTicks = 0;
+
+        public static void Trim()
+        {
             try
             {
-                AppStatus s = AppStatus.Load();
-                s.heartbeat = now;
-                if (s.pid <= 0) s.pid = System.Diagnostics.Process.GetCurrentProcess().Id;
-                if (string.IsNullOrEmpty(s.startedAt)) s.startedAt = DateTime.Now.ToString("yyyy/MM/dd HH:mm:ss");
-                s.Save();
+                long now = Environment.TickCount;
+                if (now - lastTrimTicks < 20000) return; // never trim more than once per 20s
+                lastTrimTicks = now;
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                GC.Collect();
+                using (System.Diagnostics.Process p = System.Diagnostics.Process.GetCurrentProcess())
+                    SetProcessWorkingSetSize(p.Handle, (IntPtr)(-1), (IntPtr)(-1));
             }
             catch { }
         }

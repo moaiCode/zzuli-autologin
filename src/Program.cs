@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -39,6 +39,8 @@ namespace ZzuliApp
                 // another instance running; exit quietly
                 return;
             }
+            // 正常启动：清除上次主动退出的标记，恢复看门狗拉起能力
+            try { if (File.Exists(Paths.QuitMarkerPath)) File.Delete(Paths.QuitMarkerPath); } catch { }
 
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
@@ -53,16 +55,20 @@ namespace ZzuliApp
             };
 
             AppConfig cfg = AppConfig.Load();
+            Logger.SetSecrets(cfg.username, cfg.password);
             Notifier.RegisterAppIdentity();
 
             // default autostart: register on first run if setting is enabled
-            if (cfg.autoStart) AutoStart.Register(cfg.keepAlive); else AutoStart.Unregister();
+            AutoStart.QueueApply(null);
 
             DaemonEngine daemon = new DaemonEngine(cfg);
             Logger.Log("app launched; pid=" + Process.GetCurrentProcess().Id + "; autostart=" + cfg.autoStart + " keepAlive=" + cfg.keepAlive + " mode=" + cfg.netMode);
+            StatusStore.Publish(new AppStatus { state = "unknown", detail = "等待检测", pid = Process.GetCurrentProcess().Id,
+                startedAt = DateTime.Now.ToString("yyyy/MM/dd HH:mm:ss"), heartbeat = Heartbeat.NowEpoch(), daemonRunning = false });
             Heartbeat.Beat(true);
             // 首次使用（未配置账号）时先不启动守护线程，由登录引导页完成认证后再启动。
-            if (cfg.HasAccount()) daemon.Start();
+            // 关闭“自动保持连接”时不启动持续守护循环，由界面做一次轻量手动检测。
+            if (cfg.HasAccount() && cfg.keepAlive) daemon.Start();
 
             try
             {
@@ -83,6 +89,10 @@ namespace ZzuliApp
         {
             try
             {
+                // 用户主动退出并停止服务后不再拉起，直到用户下次正常启动（启动时清除标记）
+                if (File.Exists(Paths.QuitMarkerPath)) return;
+                AppConfig policy = AppConfig.LoadStrict();
+                if (policy == null || !policy.HasAccount() || !policy.autoStart || !policy.keepAlive) return;
                 Mutex existing;
                 if (Mutex.TryOpenExisting(MutexName, out existing))
                 {
@@ -92,11 +102,12 @@ namespace ZzuliApp
                         long age = Heartbeat.NowEpoch() - st.heartbeat;
                         // Legacy builds have no heartbeat field (<=0): treat as alive, never kill them.
                         if (st.heartbeat <= 0 || age <= HeartbeatStaleSec) return;
+                        if (File.Exists(Paths.QuitMarkerPath)) return;
                         Logger.Log("watchdog: heartbeat stale (" + age + "s old), killing hung instance pid=" + st.pid);
-                        KillAllMainInstances();
+                        if (!KillMainInstance(st.pid)) return;
                     }
                 }
-                StartMainExe("watchdog: main process missing, relaunched");
+                if (!File.Exists(Paths.QuitMarkerPath)) StartMainExe("watchdog: main process missing, relaunched");
             }
             catch (Exception ex)
             {
@@ -104,25 +115,25 @@ namespace ZzuliApp
             }
         }
 
-        private static void KillAllMainInstances()
+        // Never terminate unrelated executables that happen to have the same filename.
+        private static bool KillMainInstance(long pid)
         {
+            if (pid <= 0 || pid > int.MaxValue || pid == Process.GetCurrentProcess().Id) return false;
             try
             {
-                int self = Process.GetCurrentProcess().Id;
-                string name = Path.GetFileNameWithoutExtension(Application.ExecutablePath);
-                foreach (Process p in Process.GetProcessesByName(name))
+                using (Process p = Process.GetProcessById((int)pid))
                 {
-                    try
+                    if (!string.Equals(Path.GetFullPath(p.MainModule.FileName), Path.GetFullPath(Application.ExecutablePath), StringComparison.OrdinalIgnoreCase))
                     {
-                        if (p.Id == self) continue;
-                        p.Kill();
-                        p.WaitForExit(3000);
+                        Logger.Log("watchdog: stale pid/path mismatch; no process terminated");
+                        return false;
                     }
-                    catch { }
+                    p.Kill();
+                    return p.WaitForExit(3000);
                 }
-                Thread.Sleep(800);
             }
-            catch { }
+            catch (ArgumentException) { return true; } // target exited meanwhile
+            catch (Exception ex) { Logger.Log("watchdog termination failed: " + ex.GetType().Name); return false; }
         }
 
         private static void StartMainExe(string logMsg)

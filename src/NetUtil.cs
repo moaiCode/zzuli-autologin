@@ -1,9 +1,11 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.Text;
 
 namespace ZzuliApp
 {
@@ -129,34 +131,80 @@ namespace ZzuliApp
             return any != null ? any.Name : "";
         }
 
-        // 当前 WLAN 关联的 SSID（netsh，GBK 输出）。失败返回空串。
-        public static string GetWifiSsid()
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct WlanInterfaceInfo
         {
+            public Guid Id;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string Description;
+            public int State;
+        }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct WlanSsid
+        {
+            public uint Length;
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 32)] public byte[] Bytes;
+        }
+        // Prefix of WLAN_CONNECTION_ATTRIBUTES through the association SSID.
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct WlanConnectionPrefix
+        {
+            public int State;
+            public int Mode;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string Profile;
+            public WlanSsid Ssid;
+        }
+        [DllImport("wlanapi.dll")]
+        private static extern uint WlanOpenHandle(uint clientVersion, IntPtr reserved, out uint negotiatedVersion, out IntPtr handle);
+        [DllImport("wlanapi.dll")]
+        private static extern uint WlanCloseHandle(IntPtr handle, IntPtr reserved);
+        [DllImport("wlanapi.dll")]
+        private static extern uint WlanEnumInterfaces(IntPtr handle, IntPtr reserved, out IntPtr list);
+        [DllImport("wlanapi.dll")]
+        private static extern uint WlanQueryInterface(IntPtr handle, ref Guid id, int opcode, IntPtr reserved, out uint dataSize, out IntPtr data, out int valueType);
+        [DllImport("wlanapi.dll")]
+        private static extern void WlanFreeMemory(IntPtr memory);
+
+        public static string GetWifiSsid() { return GetWifiSsid(""); }
+
+        // Current association, not the configured target SSID. If Windows denies WLAN
+        // access, return unknown; never invent the currently connected network name.
+        public static string GetWifiSsid(string alias)
+        {
+            IntPtr handle = IntPtr.Zero, list = IntPtr.Zero;
             try
             {
-                System.Diagnostics.ProcessStartInfo psi = new System.Diagnostics.ProcessStartInfo("netsh", "wlan show interfaces");
-                psi.CreateNoWindow = true;
-                psi.UseShellExecute = false;
-                psi.RedirectStandardOutput = true;
-                psi.RedirectStandardError = true;
-                psi.WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden;
-                try { psi.StandardOutputEncoding = System.Text.Encoding.GetEncoding(936); } catch { }
-                using (System.Diagnostics.Process p = System.Diagnostics.Process.Start(psi))
+                Guid target = Guid.Empty;
+                if (!string.IsNullOrEmpty(alias))
+                    foreach (NetworkInterface ni in NetworkInterface.GetAllNetworkInterfaces())
+                        if (ni.Name == alias) { Guid.TryParse(ni.Id, out target); break; }
+                uint negotiated;
+                if (WlanOpenHandle(2, IntPtr.Zero, out negotiated, out handle) != 0) return "";
+                if (WlanEnumInterfaces(handle, IntPtr.Zero, out list) != 0 || list == IntPtr.Zero) return "";
+                int count = Marshal.ReadInt32(list);
+                int stride = Marshal.SizeOf(typeof(WlanInterfaceInfo));
+                for (int i = 0; i < count && i < 128; i++)
                 {
-                    string o = p.StandardOutput.ReadToEnd();
-                    p.WaitForExit(3000);
-                    foreach (string raw in o.Split('\n'))
+                    WlanInterfaceInfo info = (WlanInterfaceInfo)Marshal.PtrToStructure(IntPtr.Add(list, 8 + i * stride), typeof(WlanInterfaceInfo));
+                    if (info.State != 1 || (target != Guid.Empty && info.Id != target)) continue;
+                    IntPtr data = IntPtr.Zero;
+                    try
                     {
-                        string t = raw.Trim();
-                        if (t.StartsWith("SSID") && !t.StartsWith("BSSID"))
-                        {
-                            int c = t.IndexOf(':');
-                            if (c > 0) return t.Substring(c + 1).Trim();
-                        }
+                        uint size; int kind; Guid id = info.Id;
+                        if (WlanQueryInterface(handle, ref id, 7, IntPtr.Zero, out size, out data, out kind) != 0 || data == IntPtr.Zero) continue;
+                        if (size < (uint)Marshal.SizeOf(typeof(WlanConnectionPrefix))) continue;
+                        WlanConnectionPrefix c = (WlanConnectionPrefix)Marshal.PtrToStructure(data, typeof(WlanConnectionPrefix));
+                        int len = (int)Math.Min(c.Ssid.Length, (uint)32);
+                        if (len > 0 && c.Ssid.Bytes != null) return Encoding.UTF8.GetString(c.Ssid.Bytes, 0, len);
                     }
+                    finally { if (data != IntPtr.Zero) WlanFreeMemory(data); }
                 }
             }
             catch { }
+            finally
+            {
+                try { if (list != IntPtr.Zero) WlanFreeMemory(list); } catch { }
+                try { if (handle != IntPtr.Zero) WlanCloseHandle(handle, IntPtr.Zero); } catch { }
+            }
             return "";
         }
 

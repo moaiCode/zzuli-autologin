@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
@@ -111,25 +111,36 @@ namespace ZzuliApp
 
         public static bool HasInternet(AppConfig cfg)
         {
+            bool hijacked;
+            return HasInternet(cfg, out hijacked);
+        }
+
+        public static bool HasInternet(AppConfig cfg, out bool portalHijacked)
+        {
             // 任何一端出现门户劫持（302 到 10.30.1.19 / 10.168.6.10 或返回门户页）都说明
             // 当前未认证，此时必须判为离线并触发登录。
             // 注意：校园网未认证时会对部分白名单站点（如 baidu.com）放行真实 HTTP 200，
             // 所以不能再用「任意一个探针 200 即在线」的旧逻辑，必须用带内容校验的
-            // 探针（connecttest.txt / captive.apple.com / generate_204）作为依据。
-            bool anyHijack = false;
-            bool anyStrictOk = false;
+            // 探针（generate_204 / success.txt / connecttest.txt）作为依据。
+            //
+            // portalHijacked 只在看到明确的门户劫持页面时为 true；如果所有探针只是超时，
+            // 返回 false 且 portalHijacked=false，由调用方结合门户 session 状态判断，
+            // 避免探针偶发超时被误判成离线而反复重登/弹通知。
+            portalHijacked = false;
             foreach (string url in cfg.probeUrls)
             {
                 ProbeResult r = Probe(url, cfg.probeTimeoutMs);
                 if (r.PortalHijack)
+                {
                     Logger.Log("probe " + url + " -> HTTP " + r.Code + " (portal hijack)");
-                else
-                    Logger.Log("probe " + url + " -> HTTP " + r.Code);
-                if (r.PortalHijack) anyHijack = true;
-                if (r.Ok && IsStrictInternetEvidence(url, r)) anyStrictOk = true;
+                    portalHijacked = true;
+                    return false;
+                }
+                if (r.Ok && IsStrictInternetEvidence(url, r))
+                    return true;
+                Logger.Log("probe " + url + " -> HTTP " + r.Code);
             }
-            if (anyHijack) return false;
-            return anyStrictOk;
+            return false;
         }
 
         // 只有能验证「确实连到了目标站点自身内容」的探针才算数。
@@ -409,7 +420,7 @@ namespace ZzuliApp
                 }
                 if (j.TryGetValue("msg", out res)) msg = Convert.ToString(res);
             }
-            Logger.Log("login attempt: " + (string.IsNullOrEmpty(body) ? "request failed" : "HTTP ok") + " " + (msg.Length > 0 ? msg : body.Substring(0, Math.Min(120, body.Length))));
+            Logger.Log("login response: " + (string.IsNullOrEmpty(body) ? "request failed" : "received"));
             if (ok) return new LoginResult { Ok = true, Raw = body.Substring(0, Math.Min(300, body.Length)) };
             return new LoginResult { Ok = false, Msg = msg.Length > 0 ? msg : "portal rejected", Raw = body.Substring(0, Math.Min(200, body.Length)) };
         }
@@ -448,14 +459,14 @@ namespace ZzuliApp
                 if (slash >= 0) host = host.Substring(0, slash);
                 string sep = lpath.IndexOf('?') >= 0 ? "&" : "?";
                 string url = "http://" + host + ":" + lport + lpath + (string.IsNullOrEmpty(lparam) ? "" : sep + lparam);
-                Logger.Log("logout request: " + url + " (source ip=" + localIp + ", wired=" + wired + ")");
+                Logger.Log("logout request (source ip=" + localIp + ", wired=" + wired + ")");
                 string body = GetTextBare(url, 8000, site.Portal + "/");
                 string one = (body ?? "").Replace("\r", " ").Replace("\n", " ").Trim();
                 string shown = one.Length > 120 ? one.Substring(0, 120) : one;
                 bool ok = one.IndexOf("Logout succeed", StringComparison.OrdinalIgnoreCase) >= 0
                     || one.IndexOf("logout success", StringComparison.OrdinalIgnoreCase) >= 0
                     || one.IndexOf("注销成功") >= 0;
-                Logger.Log("logout result: " + (ok ? "accepted" : "rejected") + " " + (shown.Length > 0 ? shown : "no response"));
+                Logger.Log("logout result: " + (ok ? "accepted" : "rejected"));
                 if (ok) return new LogoutResult { Ok = true, Msg = "Logout succeed", Raw = shown };
             }
 
@@ -501,7 +512,7 @@ namespace ZzuliApp
                 }
                 if (j.TryGetValue("msg", out res)) msg = Convert.ToString(res);
             }
-            Logger.Log("logout result (eportal api): " + (ok2 ? "accepted" : "rejected") + " " + (msg.Length > 0 ? msg : (string.IsNullOrEmpty(apiBody) ? "no response" : apiBody.Substring(0, Math.Min(120, apiBody.Length)))));
+            Logger.Log("logout result (eportal api): " + (ok2 ? "accepted" : "rejected"));
             return new LogoutResult { Ok = ok2, Msg = msg.Length > 0 ? msg : "portal rejected", Raw = (apiBody ?? "").Substring(0, Math.Min(200, (apiBody ?? "").Length)) };
         }
 
@@ -518,3 +529,4 @@ namespace ZzuliApp
         }
     }
 }
+

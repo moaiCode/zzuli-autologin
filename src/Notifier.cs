@@ -1,19 +1,17 @@
 using System;
+using System.Collections.Generic;
 using System.Reflection;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
 namespace ZzuliApp
 {
-    // 通知发送。
-    // 首选「托盘图标气泡通知」(NotifyIcon.ShowBalloonTip)：在 Win10/11 上它由系统通知中心以右下角横幅呈现，
-    // 免安装单 exe 无需 Start Menu 快捷方式或额外的 AUMID 注册即可送达（已实测）。
-    // 早先直接调用 WinRT ToastNotification + 自定义 AUMID 的方式在本机被系统静默丢弃（通知未入通知中心），
-    // 只作为托盘尚未准备好时的兜底保留。
+    // 通知发送：托盘气泡在 Win10/11 上由系统通知中心以右下角横幅呈现。
+    // 生产通知按 key 独立去重/冷却；测试通知走独立通道，不读写生产去重状态。
     public static class Notifier
     {
-        private static string lastKey = "";
-        private static DateTime lastTime = DateTime.MinValue;
+        private static readonly object gate = new object();
+        private static readonly Dictionary<string, DateTime> lastTimes = new Dictionary<string, DateTime>();
         private static NotifyIcon tray;
         private static Control uiHost;
 
@@ -34,7 +32,6 @@ namespace ZzuliApp
             catch { }
         }
 
-        // 由主窗体在创建托盘图标后调用，之后所有通知都通过这个托盘图标弹出。
         public static void SetTray(NotifyIcon icon, Control host)
         {
             tray = icon;
@@ -49,14 +46,36 @@ namespace ZzuliApp
         public static bool Notify(string title, string body, string dedupeKey, int cooldownSec, bool enabled)
         {
             if (!enabled) return false;
-            if (!string.IsNullOrEmpty(dedupeKey))
+            if (!string.IsNullOrEmpty(dedupeKey) && cooldownSec > 0)
             {
-                if (dedupeKey == lastKey && (DateTime.Now - lastTime).TotalSeconds < cooldownSec) return false;
-                lastKey = dedupeKey;
-                lastTime = DateTime.Now;
+                lock (gate)
+                {
+                    DateTime last;
+                    if (lastTimes.TryGetValue(dedupeKey, out last) && (DateTime.Now - last).TotalSeconds < cooldownSec)
+                        return false;
+                    lastTimes[dedupeKey] = DateTime.Now;
+                }
             }
-            if (TryBalloon(title, body)) return true;
-            return TryToast(title, body);
+            else if (!string.IsNullOrEmpty(dedupeKey))
+            {
+                lock (gate) { lastTimes[dedupeKey] = DateTime.Now; }
+            }
+            string stampedBody = Stamp(body);
+            if (TryBalloon(title, stampedBody)) return true;
+            return TryToast(title, stampedBody);
+        }
+
+        // 测试通知：不检查/不写入生产通知的冷却与去重记录。
+        public static bool NotifyTest(string title, string body)
+        {
+            string stampedBody = Stamp(body);
+            if (TryBalloon(title, stampedBody)) return true;
+            return TryToast(title, stampedBody);
+        }
+
+        private static string Stamp(string body)
+        {
+            return (body ?? "") + "\r\n时间：" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff");
         }
 
         private static bool TryBalloon(string title, string body)
@@ -68,7 +87,6 @@ namespace ZzuliApp
                 Control host = uiHost;
                 if (host != null && host.IsHandleCreated && !host.IsDisposed)
                 {
-                    // 可能在守护线程里被调用：切回 UI 线程再弹
                     if (host.InvokeRequired)
                     {
                         host.BeginInvoke((MethodInvoker)delegate { ShowBalloon(t, title, body); });
@@ -85,11 +103,12 @@ namespace ZzuliApp
         {
             try
             {
+                t.BalloonTipIcon = ToolTipIcon.Info;
                 t.BalloonTipTitle = title ?? "";
                 t.BalloonTipText = body ?? "";
                 t.ShowBalloonTip(6000);
             }
-            catch { }
+            catch (Exception ex) { try { Logger.Log("notify balloon failed: " + ex.Message); } catch { } }
         }
 
         private static bool TryToast(string title, string body)
@@ -99,7 +118,11 @@ namespace ZzuliApp
                 Type toastType = Type.GetType("Windows.UI.Notifications.ToastNotification, Windows.UI.Notifications, ContentType=WindowsRuntime");
                 Type managerType = Type.GetType("Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime");
                 Type xmlDocType = Type.GetType("Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType=WindowsRuntime");
-                if (toastType == null || managerType == null || xmlDocType == null) return false;
+                if (toastType == null || managerType == null || xmlDocType == null)
+                {
+                    try { Logger.Log("notify toast unavailable: " + (toastType == null ? "toast " : "") + (managerType == null ? "manager " : "") + (xmlDocType == null ? "xml " : "")); } catch { }
+                    return false;
+                }
 
                 string xml = "<toast><visual><binding template=\"ToastGeneric\">" +
                     "<text>" + Escape(title) + "</text><text>" + Escape(body) + "</text>" +
@@ -115,7 +138,7 @@ namespace ZzuliApp
                 show.Invoke(notifier, new object[] { toast });
                 return true;
             }
-            catch { return false; }
+            catch (Exception ex) { try { Logger.Log("notify toast failed: " + ex.Message); } catch { } return false; }
         }
 
         private static string Escape(string s)
