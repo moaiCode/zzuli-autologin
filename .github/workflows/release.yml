@@ -46,20 +46,21 @@ jobs:
           if ($vi.ProductVersion -notlike "$($env:VERSION)*") { throw "Embedded product version '$($vi.ProductVersion)' does not match '$($env:VERSION)'" }
           Write-Host "Embedded version OK: $($vi.FileVersion) / $($vi.ProductVersion)"
 
-      - name: Package zip (exe + README)
+      - name: Build installer and checksum
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $dist = Join-Path $env:RUNNER_TEMP "dist"
-          New-Item -ItemType Directory -Force -Path $dist | Out-Null
-          Copy-Item -LiteralPath "ZzuliAutoLogin.exe" -Destination $dist
-          Copy-Item -LiteralPath "README.md" -Destination $dist
-          $zipName = "zzuli-autologin-v$($env:VERSION).zip"
-          $zip = Join-Path $env:RUNNER_TEMP $zipName
-          if (Test-Path $zip) { Remove-Item -LiteralPath $zip -Force }
-          Compress-Archive -Path (Join-Path $dist "*") -DestinationPath $zip
-          "ZIP_PATH=$zip" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          Get-Item $zip | Format-List Name,Length
+          choco install innosetup -y --no-progress
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup installation failed" }
+          $iscc = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
+          & $iscc "/DAppVersion=$env:VERSION" "installer/setup.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Installer compilation failed" }
+          $setup = Join-Path $PWD "dist/ZzuliAutoLogin-v$($env:VERSION)-Setup-x64.exe"
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $setup).Hash
+          $sum = Join-Path $PWD "dist/SHA256SUMS.txt"
+          "$hash  $(Split-Path -Leaf $setup)" | Set-Content -LiteralPath $sum -Encoding ascii
+          "ZIP_PATH=$setup" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "SUM_PATH=$sum" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Extract release notes from CHANGELOG
         shell: pwsh
@@ -98,7 +99,7 @@ jobs:
             throw "Release $tag already exists; refusing to overwrite an immutable release. Bump VERSION and push a new tag."
           }
 
-          & gh release create $tag $zip --repo $env:GITHUB_REPOSITORY `
+          & gh release create $tag $zip $env:SUM_PATH --repo $env:GITHUB_REPOSITORY `
             --title "$tag · 郑州轻工业大学校园网自动登录" `
             --notes-file $notesPath `
             --verify-tag `
@@ -110,6 +111,7 @@ jobs:
           $release = ($json -join "`n") | ConvertFrom-Json
           $expectedAsset = Split-Path -Leaf $zip
           $asset = @($release.assets | Where-Object { $_.name -eq $expectedAsset })
+          if (@($release.assets | Where-Object { $_.name -eq "SHA256SUMS.txt" }).Count -ne 1) { throw "Checksum asset missing" }
           if ($asset.Count -ne 1) { throw "Release asset verification failed: $expectedAsset missing" }
           if ($release.isDraft -or $release.isPrerelease) { throw "Release $tag is unexpectedly draft/prerelease" }
           Write-Host "Published immutable release: $($release.url)"
