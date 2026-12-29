@@ -120,7 +120,7 @@ namespace ZzuliApp
             daemon = engine;
             Theme.Set(ResolveThemeFromCfg(cfg));
 
-            Text = "校园网自动登录";
+            Text = "校园网自动登录 · v" + AppInfo.Version;
             Icon = AppIcons.Main;
             Font = Ui.F(Ui.PBody);
             BackColor = Theme.Bg;
@@ -177,6 +177,7 @@ namespace ZzuliApp
                 if (view == "main" && cfg.HasAccount() && !daemon.IsRunning)
                     daemon.RequestCheck();
                 AutoRefreshPingIfNeeded();
+                CheckUpdate(false);
                 ThreadPool.QueueUserWorkItem(delegate { try { Thread.Sleep(4000); MemoryTrim.Trim(); } catch { } });
             };
             daemon.StatusChanged += OnDaemonStatusChanged;
@@ -2639,8 +2640,12 @@ namespace ZzuliApp
             });
             Put(bDir, 146, y4 + 46, 128, 34, true);
 
+            int yu = y4 + h4 + 12;
+            MakeCard(0, yu, W, 66);
+            CardLbl("当前版本 v" + AppInfo.Version, Ui.PSection, FontStyle.Bold, Theme.Text, 18, yu + 14, W - 170, 36, ContentAlignment.MiddleLeft, false);
+            Put(Btn("检查更新", BtnKind.Ghost, Ui.PSmall, delegate { CheckUpdate(true); }), W - 138, yu + 15, 120, 36, true);
             // 服务管理
-            int y5 = y4 + h4 + 12, h5 = 120;
+            int y5 = yu + 78, h5 = 120;
             MakeCard(0, y5, W, h5);
             CardLbl("服务管理", Ui.PSection, FontStyle.Bold, Theme.Text, 18, y5 + 14, 300, 24, ContentAlignment.MiddleLeft, false);
             string impact = "停止后台守护和自动重连。" + (cfg.autoStart ? "下次登录 Windows 仍会自启。" : "下次登录 Windows 不会自启。");
@@ -2936,6 +2941,48 @@ namespace ZzuliApp
                 }
             }
             catch { }
+        }
+
+        private int updateBusy;
+        private void CheckUpdate(bool manual)
+        {
+            if (Interlocked.Exchange(ref updateBusy, 1) != 0) return;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                string latest = null;
+                bool failed = false;
+                try { latest = UpdateClient.Check(); } catch { failed = true; }
+                try { BeginInvoke((Action)delegate
+                {
+                    if (closingForQuit || IsDisposed) { Interlocked.Exchange(ref updateBusy, 0); return; }
+                    if (latest == null || (!manual && !Visible))
+                    {
+                        Interlocked.Exchange(ref updateBusy, 0);
+                        if (manual) ToastAlways(failed ? "检查更新失败" : "已是最新版本", failed ? "请检查网络连接。" : AppInfo.Version);
+                        return;
+                    }
+                    if (!AppDialog.Confirm(this, "发现新版本", "v" + latest + " 已发布，是否下载并安装？安装时程序将退出。", "更新", false))
+                    { Interlocked.Exchange(ref updateBusy, 0); return; }
+                    ThreadPool.QueueUserWorkItem(delegate
+                    {
+                        string installer = null;
+                        try { installer = UpdateClient.Download(latest); } catch { }
+                        try { BeginInvoke((Action)delegate
+                        {
+                            Interlocked.Exchange(ref updateBusy, 0);
+                            if (closingForQuit || IsDisposed) return;
+                            if (installer == null) { ToastAlways("更新失败", "下载或校验失败，请重试。"); return; }
+                            try
+                            {
+                                // Interactive installer waits for the application mutex to be released.
+                                Process.Start(installer);
+                                Quit();
+                            }
+                            catch { ToastAlways("更新失败", "无法启动安装程序。"); }
+                        }); } catch (InvalidOperationException) { Interlocked.Exchange(ref updateBusy, 0); }
+                    });
+                }); } catch (InvalidOperationException) { Interlocked.Exchange(ref updateBusy, 0); }
+            });
         }
 
         private void WriteQuitMarker()
